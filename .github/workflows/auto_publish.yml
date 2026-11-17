@@ -31,6 +31,7 @@ jobs:
         run: |
           git config --global user.email "bot@actutv09.fr"
           git config --global user.name "Actutv09 Bot"
+          touch processed_urls.txt
           git add processed_urls.txt
           git commit -m "Mise a jour historique" || echo "Pas de changement"
           git push
