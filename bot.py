@@ -43,7 +43,7 @@ if not feed.entries:
     exit()
 
 articles_published = 0
-max_articles = 2  # Nombre max par exécution pour éviter les timeouts
+max_articles = 2  # Nombre max par exécution
 
 for entry in feed.entries:
     if articles_published >= max_articles:
@@ -90,8 +90,8 @@ for entry in feed.entries:
     post_data = {
         'title': title,
         'content': rewritten_content,
-        'status': 'publish',  # Mettre 'draft' si vous voulez valider avant publication
-        'categories': [1]     # ID de votre catégorie WordPress
+        'status': 'publish',
+        'categories': [1]
     }
 
     wp_response = requests.post(f"{WP_URL}/wp-json/wp/v2/posts", json=post_data, auth=wp_auth)
