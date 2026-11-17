@@ -1,10 +1,10 @@
-name: Test de demarrage
+name: Test simple sans Git
 
 on:
   workflow_dispatch: 
 
 jobs:
-  test-run:
+  run-test:
     runs-on: ubuntu-latest
     steps:
       - name: Recuperation du code
@@ -16,10 +16,11 @@ jobs:
           python-version: '3.11'
 
       - name: Installation des bibliotheques
-        run: pip install requests
+        run: pip install requests feedparser google-genai
 
-      - name: Lancement du test
+      - name: Lancement du bot brut
         env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           WP_USER: ${{ secrets.WP_USER }}
           WP_APP_PASSWORD: ${{ secrets.WP_APP_PASSWORD }}
-        run: python test_connexion.py
+        run: python bot.py
