@@ -34,4 +34,4 @@ jobs:
           touch processed_urls.txt
           git add processed_urls.txt
           git diff --cached --quiet || git commit -m "Mise a jour historique processed_urls"
-          git push || echo "Rien a pousser ou pas de changement"
+          git push || echo "Rien a pousser"
