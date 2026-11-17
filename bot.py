@@ -3,18 +3,22 @@ import time
 import feedparser
 import requests
 from google import genai
-from google.genai import types
 
 # ==========================================
-# CONFIGURATION
+# CONFIGURATION VIA LES SECRETS GITHUB
 # ==========================================
-GEMINI_API_KEY = 'AQ.Ab8RN6KaiG8FJbWeapMHnLlDZdNSSPMu21qeEJKWZ8jh_XiXOQ'  # Votre clé API Google AI Studio
-WP_USER        = 'Actutv09'
-WP_APP_PASSWORD= 'Uo0p EfFH f1Sw 3ep4 RUUP Jhp5'
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+WP_USER = os.environ.get("WP_USER")
+WP_APP_PASSWORD = os.environ.get("WP_APP_PASSWORD")
 
-WP_URL         = 'https://actutv09.fr'
-RSS_URL        = 'https://www.ladepeche.fr/rss.xml'
-HISTORY_FILE   = 'processed_urls.txt'
+WP_URL = 'https://actutv09.fr'
+RSS_URL = 'https://www.ladepeche.fr/rss.xml'
+HISTORY_FILE = 'processed_urls.txt'
+
+# Vérification des clés
+if not GEMINI_API_KEY or not WP_USER or not WP_APP_PASSWORD:
+    print("Erreur: Les secrets GitHub (GEMINI_API_KEY, WP_USER, WP_APP_PASSWORD) ne sont pas définis.")
+    exit(1)
 
 # Initialisation du client Gemini
 client = genai.Client(api_key=GEMINI_API_KEY)
@@ -29,7 +33,7 @@ def save_to_history(link):
     with open(HISTORY_FILE, 'a', encoding='utf-8') as f:
         f.write(link + '\n')
 
-print("--- Démarrage du bot Actutv09 (Python + Gemini) ---")
+print("--- Démarrage du bot Actutv09 (Python + Gemini + Secrets) ---")
 
 processed_links = load_history()
 feed = feedparser.parse(RSS_URL)
@@ -39,7 +43,7 @@ if not feed.entries:
     exit()
 
 articles_published = 0
-max_articles = 2  # Nombre max par exécution
+max_articles = 2  # Nombre max par exécution pour éviter les timeouts
 
 for entry in feed.entries:
     if articles_published >= max_articles:
@@ -65,7 +69,6 @@ for entry in feed.entries:
     )
 
     try:
-        # Appel à Gemini (modèle Flash rapide et efficace)
         response = client.models.generate_content(
             model='gemini-2.5-flash',
             contents=prompt,
@@ -87,7 +90,7 @@ for entry in feed.entries:
     post_data = {
         'title': title,
         'content': rewritten_content,
-        'status': 'publish',  # Mettre 'draft' pour valider avant publication
+        'status': 'publish',  # Mettre 'draft' si vous voulez valider avant publication
         'categories': [1]     # ID de votre catégorie WordPress
     }
 
