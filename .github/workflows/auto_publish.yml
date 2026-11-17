@@ -29,9 +29,8 @@ jobs:
 
       - name: Sauvegarde de l'historique
         run: |
-          git config --local user.email "bot@actutv09.fr"
-          git config --local user.name "Actutv09 Bot"
-          if [ -f processed_urls.txt ]; then
-            git add processed_urls.txt
-            git diff --quiet && git diff --staged --quiet || (git commit -m "Mise à jour historique" && git push)
-          fi
+          git config --global user.email "bot@actutv09.fr"
+          git config --global user.name "Actutv09 Bot"
+          git add processed_urls.txt
+          git commit -m "Mise a jour historique" || echo "Pas de changement"
+          git push
