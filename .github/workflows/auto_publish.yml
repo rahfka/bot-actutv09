@@ -26,12 +26,3 @@ jobs:
           WP_USER: ${{ secrets.WP_USER }}
           WP_APP_PASSWORD: ${{ secrets.WP_APP_PASSWORD }}
         run: python bot.py
-
-      - name: Sauvegarde de l'historique
-        run: |
-          git config --global user.email "${{ github.actor }}@users.noreply.github.com"
-          git config --global user.name "${{ github.actor }}"
-          touch processed_urls.txt
-          git add processed_urls.txt
-          git diff --cached --quiet || git commit -m "Mise a jour historique processed_urls"
-          git push || echo "Rien a pousser"
