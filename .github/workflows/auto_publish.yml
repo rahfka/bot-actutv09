@@ -29,8 +29,8 @@ jobs:
 
       - name: Sauvegarde de l'historique
         run: |
-          git config --global user.email "bot@actutv09.fr"
-          git config --global user.name "Actutv09 Bot"
+          git config --global user.email "${{ github.actor }}@users.noreply.github.com"
+          git config --global user.name "${{ github.actor }}"
           touch processed_urls.txt
           git add processed_urls.txt
           git diff --cached --quiet || git commit -m "Mise a jour historique processed_urls"
