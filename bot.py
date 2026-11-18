@@ -15,17 +15,11 @@ HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb
 
 # Multiples sources ciblées sur l'Ariège et ses villes
 RSS_SOURCES = [
-"https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://news.google.com/rss/search?q=Lavelanet+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://news.google.com/rss/search?q=Tarascon-sur-Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://news.google.com/rss/search?q=Mazeres+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://news.google.com/rss/search?q=Ax-les-Thermes+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://www.ladepeche.fr/ariège/rss.xml",
-"https://actu.fr/occitanie/ariege/rss.xml"
-
+    "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Lavelanet+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
 ]
 
 def get_already_published_titles():
@@ -39,7 +33,7 @@ def get_already_published_titles():
     return []
 
 def get_recent_posts_for_internal_linking():
-    """Récupère les derniers articles publiés sur le site pour faire du maillage interne naturel."""
+    """Récupère les derniers articles publiés sur le site pour faire du maillage interne."""
     try:
         res = requests.get(
             f"{WP_URL}/wp-json/wp/v2/posts?per_page=5&status=publish",
@@ -110,17 +104,17 @@ def get_or_create_tag(tag_name):
     return None
 
 def rewrite_article_seo(title, summary, site_url, recent_posts):
-    # Construction du texte d'aide pour le maillage interne
     linking_instructions = ""
     if recent_posts:
         posts_list_str = "\n".join([f"- Titre : \"{p['title']}\" | Lien : {p['link']}" for p in recent_posts])
         linking_instructions = f"""
-    - MAILLAGE INTERNE OBLIGATOIRE : Dans le corps du texte (<p>), intègre naturellement un lien hypertexte pointant vers l'un de ces articles déjà publiés sur le site en utilisant son titre exact comme ancre :
+    - MAILLAGE INTERNE EN MODE CITATION OBLIGATOIRE : Insère obligatoirement dans le contenu HTML un bloc de citation de type <blockquote> qui met en avant un article connexe parmi cette liste, sous forme d'encadré (par exemple avec la mention "À lire aussi :" ou similaire) :
     {posts_list_str}
+    Exemple de format attendu dans le HTML : <blockquote>À lire aussi : <a href="URL_DE_L_ARTICLE">Titre exact de l'article</a></blockquote>
     """
     else:
         linking_instructions = f"""
-    - MAILLAGE INTERNE OBLIGATOIRE : Dans le corps du texte (<p>), intègre un lien hypertexte contextuel vers la page d'accueil du site (<a href="{site_url}">Actu TV 09</a>).
+    - MAILLAGE INTERNE EN MODE CITATION OBLIGATOIRE : Insère un bloc de citation <blockquote> dans le HTML pointant vers le site (<a href="{site_url}">Actu TV 09</a>).
     """
 
     prompt = f"""
@@ -138,7 +132,7 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
       "titre_seo": "Titre percutant de 45 caractères maximum pour respecter SureRank",
       "slug_url": "url-courte",
       "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville", "Sujet principal"],
-      "contenu_html": "Corps de l'article en HTML avec sous-titre h2 et le lien de maillage interne inclus",
+      "contenu_html": "Corps de l'article en HTML avec sous-titre h2 et le bloc <blockquote> de maillage interne inclus",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
       "nom_categorie": "Choisis obligatoirement parmi cette liste exacte : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
@@ -213,9 +207,7 @@ def run():
     existing_titles = get_already_published_titles()
     existing_text = " ".join(existing_titles)
     
-    # Récupération des articles récents pour alimenter le maillage interne
     recent_posts = get_recent_posts_for_internal_linking()
-    
     articles_created = 0
 
     for rss_url in RSS_SOURCES:
@@ -240,9 +232,8 @@ def run():
             if not clean_summary:
                 clean_summary = entry.title
 
-            print(f"    [Rédaction SEO OpenRouter avec Maillage Interne] {entry.title}")
+            print(f"    [Rédaction SEO avec Maillage en Citation <blockquote>] {entry.title}")
             try:
-                # On transmet les articles récents à l'IA pour qu'elle puisse créer les liens
                 article = rewrite_article_seo(entry.title, clean_summary, WP_URL, recent_posts)
                 
                 cat_id = get_or_create_category(article.get("nom_categorie", "Midi pyrénées"))
@@ -284,7 +275,7 @@ def run():
 
                 if res.status_code == 201:
                     articles_created += 1
-                    print(f"    [SUCCÈS - MAILLAGE & SEO OK] Article publié : {article['titre_seo']}")
+                    print(f"    [SUCCÈS - MAILLAGE CITATION OK] Article publié : {article['titre_seo']}")
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
