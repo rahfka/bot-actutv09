@@ -17,8 +17,8 @@ WP_APP_PASS = os.environ["WP_APP_PASS"].strip()
 OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"].strip()
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"].strip()
 
-# On limite à 1 article par catégorie et 2 flux maximum par run pour éviter le blocage 402
-MAX_ARTICLES_PER_CATEGORY = 1
+# Nombre d'articles par catégorie et entrées par flux pour économiser un max de tokens
+MAX_ARTICLES_PER_CATEGORY = 2
 ENTRIES_PER_FEED = 2
 
 ALLOWED_CATEGORIES = ["Midi pyrénées", "Faits divers", "Société", "Monde", "Medias"]
@@ -275,15 +275,16 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
         "Content-Type": "application/json"
     }
+    # max_tokens abaissé à 1200 pour passer sans encombre avec le solde gratuit actuel
     payload = {
         "model": "openai/gpt-4o-mini",
         "messages": [{"role": "user", "content": prompt}],
         "response_format": {"type": "json_object"},
-        "max_tokens": 2000
+        "max_tokens": 1200
     }
 
     response = requests.post(
-        "https://openrouter.ai/api/v1/chat/completions",
+        "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)",
         headers=headers,
         json=payload,
         timeout=30
@@ -303,7 +304,8 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
 
 def upload_unsplash_image(keyword, alt_description):
     search_url = "[https://api.unsplash.com/search/photos](https://api.unsplash.com/search/photos)"
-    keywords_to_try = [keyword, "pyrenees landscape", "mountains nature"]
+    # Liste élargie avec des mots-clés de secours infaillibles pour être sûr d'avoir toujours une image
+    keywords_to_try = [keyword, "pyrenees landscape", "mountains nature", "french Pyrenees", "nature landscape"]
 
     photo = None
     for kw in keywords_to_try:
@@ -317,17 +319,19 @@ def upload_unsplash_image(keyword, alt_description):
         except Exception:
             continue
 
+    # Image de secours ultime par défaut si Unsplash ne répond pas ou rate la recherche
     if not photo:
-        return None, None
-
-    img_url = photo["urls"]["regular"]
-    photographer = photo["user"]["name"]
-    photographer_url = photo["user"]["links"]["html"]
-
-    try:
-        requests.get(photo["links"]["download_location"], params={"client_id": UNSPLASH_ACCESS_KEY}, timeout=15)
-    except Exception:
-        pass
+        img_url = "[https://images.unsplash.com/photo-1506744038136-46273834b3fb](https://images.unsplash.com/photo-1506744038136-46273834b3fb)"
+        photographer = "Unsplash"
+        photographer_url = "[https://unsplash.com](https://unsplash.com)"
+    else:
+        img_url = photo["urls"]["regular"]
+        photographer = photo["user"]["name"]
+        photographer_url = photo["user"]["links"]["html"]
+        try:
+            requests.get(photo["links"]["download_location"], params={"client_id": UNSPLASH_ACCESS_KEY}, timeout=15)
+        except Exception:
+            pass
 
     try:
         img_data = requests.get(img_url, timeout=20).content
@@ -364,7 +368,9 @@ def run():
     articles_created = 0
 
     for rss_url in RSS_SOURCES:
+        # Arrêt immédiat des recherches dès que tous les quotas par catégorie sont atteints pour économiser les tokens
         if all(published_per_category[cat] >= MAX_ARTICLES_PER_CATEGORY for cat in ALLOWED_CATEGORIES):
+            print("    [Info] Quotas atteints pour toutes les catégories. Arrêt anticipé des recherches pour économiser les tokens.")
             break
 
         print(f"Lecture du flux : {rss_url}")
@@ -462,7 +468,7 @@ def run():
                         recent_posts = [{"title": titre_final, "link": created_post["link"]}] + recent_posts[:4]
                     print(f"    [SUCCÈS #{articles_created} | {category_name}] {titre_final}")
                     
-                    # Pause de 5 secondes pour laisser respirer l'API OpenRouter et éviter l'erreur 402
+                    # Pause de 5 secondes pour laisser respirer l'API et éviter les pics de requêtes
                     time.sleep(5)
                     break
                 else:
