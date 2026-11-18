@@ -20,11 +20,10 @@ HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
 RSS_SOURCES = [
-    "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
-    "https://news.google.com/rss/search?q=Lavelanet+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
+    "https://news.google.com/rss/search?q=Ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Foix+ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Pamiers+ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Saint-Girons+ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr"
 ]
 
 def get_already_published_titles():
@@ -39,7 +38,6 @@ def get_already_published_titles():
     return []
 
 def get_or_create_category(category_name):
-    """Vérifie si la catégorie existe sur WordPress, sinon la crée."""
     try:
         res = requests.get(
             f"{WP_URL}/wp-json/wp/v2/categories",
@@ -63,9 +61,34 @@ def get_or_create_category(category_name):
             return create_res.json()["id"]
     except Exception as e:
         print(f"    [Erreur Catégorie] {e}")
-    
-    # Par défaut, retourne l'ID de la catégorie "Non classé" (généralement 1) si échec
     return 1
+
+def get_or_create_tag(tag_name):
+    """Vérifie si l'étiquette existe, la crée si besoin et retourne son ID."""
+    try:
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/tags",
+            params={"search": tag_name},
+            auth=(WP_USER, WP_APP_PASS),
+            headers=HEADERS_WP
+        )
+        if res.status_code == 200:
+            tags = res.json()
+            for tag in tags:
+                if tag["name"].lower() == tag_name.lower():
+                    return tag["id"]
+                    
+        create_res = requests.post(
+            f"{WP_URL}/wp-json/wp/v2/tags",
+            json={"name": tag_name},
+            auth=(WP_USER, WP_APP_PASS),
+            headers=HEADERS_WP
+        )
+        if create_res.status_code == 201:
+            return create_res.json()["id"]
+    except Exception as e:
+        print(f"    [Erreur Tag] {e}")
+    return None
 
 def rewrite_article_seo(title, summary, site_url):
     prompt = f"""
@@ -82,11 +105,11 @@ def rewrite_article_seo(title, summary, site_url):
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
       "titre_seo": "Titre percutant de 50 caractères maximum",
       "slug_url": "url-courte-de-l-article",
+      "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville ou du sujet"],
       "contenu_html": "Corps de l'article en HTML avec sous-titre h2 et lien inclus",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
       "nom_categorie": "Catégorie courte et pertinente (ex: Faits divers, Politique, Économie, Culture, Sports, Environnement ou Vie locale)"
     """
-
     
     response = client.chat.completions.create(
         model="openai/gpt-4o-mini",
@@ -97,8 +120,6 @@ def rewrite_article_seo(title, summary, site_url):
 
 def upload_unsplash_image(keyword, alt_description):
     search_url = "https://api.unsplash.com/search/photos"
-    
-    # On teste le mot-clé de l'IA, puis un mot-clé de secours si le premier échoue
     keywords_to_try = [keyword, "pyrenees landscape", "french countryside"]
     
     photo = None
@@ -112,10 +133,10 @@ def upload_unsplash_image(keyword, alt_description):
         res = requests.get(search_url, params=params).json()
         if res.get("results"):
             photo = res["results"][0]
-            break # On a trouvé une photo, on sort de la boucle
+            break
 
     if not photo:
-        return None # Si vraiment aucune photo n'est trouvée
+        return None
 
     img_url = photo["urls"]["regular"]
     photographer = photo["user"]["name"]
@@ -175,10 +196,21 @@ def run():
             if not clean_summary:
                 clean_summary = entry.title
 
-            print(f"    [Rédaction SEO en cours via OpenRouter] {entry.title}")
+            print(f"    [Rédaction SEO multi-tags en cours] {entry.title}")
             try:
                 article = rewrite_article_seo(entry.title, clean_summary, WP_URL)
+                
+                # Catégorie principale
                 cat_id = get_or_create_category(article.get("nom_categorie", "Actualité"))
+                
+                # Traitement de la liste de plusieurs mots-clés (tags)
+                tag_ids = []
+                tags_list = article.get("mots_cles_seo", ["Ariège", "Actualité"])
+                for t_name in tags_list:
+                    t_id = get_or_create_tag(t_name)
+                    if t_id:
+                        tag_ids.append(t_id)
+
                 media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
 
                 post_data = {
@@ -187,7 +219,8 @@ def run():
                     "content": article["contenu_html"],
                     "status": "publish",
                     "featured_media": media_id,
-                    "categories": [cat_id]
+                    "categories": [cat_id],
+                    "tags": tag_ids
                 }
 
                 res = requests.post(
@@ -199,7 +232,7 @@ def run():
 
                 if res.status_code == 201:
                     articles_created += 1
-                    print(f"    [SUCCÈS - SEO OPTIMISÉ] Article publié : {article['titre_seo']}")
+                    print(f"    [SUCCÈS - MULTI-TAGS] Article publié avec {len(tag_ids)} mots-clés : {article['titre_seo']}")
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
