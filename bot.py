@@ -230,7 +230,7 @@ def parse_json_safely(raw_text):
 
 def get_candidate_gemini_models(api_key):
     candidates = []
-    list_url = "[https://generativelanguage.googleapis.com/v1beta/models](https://generativelanguage.googleapis.com/v1beta/models)"
+    list_url = "https://generativelanguage.googleapis.com/v1beta/models"
     try:
         res = requests.get(list_url, params={"key": api_key}, timeout=10)
         if res.status_code == 200:
@@ -313,7 +313,7 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     response = None
 
     for model_name in models_to_try:
-        gemini_url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_name}:generateContent"
+        gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
         response = requests.post(
             gemini_url,
             params={"key": GEMINI_API_KEY},
