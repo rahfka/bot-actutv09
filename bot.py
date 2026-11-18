@@ -271,7 +271,7 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
       "nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
 
-    gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key="
+    gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY}"
     
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
