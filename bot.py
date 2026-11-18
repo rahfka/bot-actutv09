@@ -76,16 +76,17 @@ def rewrite_article_seo(title, summary, site_url):
     Rédige un article d'actualité original, factuel, sans aucun plagiat.
     Contraintes SEO strictes :
     - Ton journalistique local neutre et fluide.
-    - HTML propre uniquement avec <p>, <h2> et <ul><li> (sans <h1>, sans style CSS fixe).
+    - HTML propre : utilise obligatoirement au moins un sous-titre <h2> au milieu du texte, ainsi que des paragraphes <p> (sans <h1>, sans style CSS fixe).
     - Longueur : 350 à 450 mots.
     - IMPORTANT : Dans le corps du texte (<p>), intègre obligatoirement un lien hypertexte contextuel vers le site d'actualité locale (par exemple en faisant référence aux autres actualités du département sur <a href="{site_url}">Actu TV 09</a>) pour assurer le maillage interne.
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
       "titre_seo": "Titre percutant de 50 caractères maximum",
       "slug_url": "url-courte-de-l-article",
-      "contenu_html": "Corps de l'article en HTML avec le lien inclus",
+      "contenu_html": "Corps de l'article en HTML avec sous-titre h2 et lien inclus",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
       "nom_categorie": "Catégorie courte et pertinente (ex: Faits divers, Politique, Économie, Culture, Sports, Environnement ou Vie locale)"
     """
+
     
     response = client.chat.completions.create(
         model="openai/gpt-4o-mini",
