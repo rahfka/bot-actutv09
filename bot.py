@@ -13,7 +13,7 @@ UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
-# Multiples sources ciblées sur l'Ariège et ses villes (Virgules corrigées partout !)
+# Multiples sources ciblées sur l'Ariège et ses villes
 RSS_SOURCES = [
     "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
@@ -33,6 +33,11 @@ def get_already_published_titles():
     return []
 
 def get_or_create_category(category_name):
+    # Sécurité : on s'assure que la catégorie choisie fait bien partie des vôtres, sinon "Midi pyrénées" par défaut
+    allowed_categories = ["Midi pyrénées", "Faits divers", "Société", "Monde", "Medias"]
+    if category_name not in allowed_categories:
+        category_name = "Midi pyrénées"
+
     try:
         res = requests.get(
             f"{WP_URL}/wp-json/wp/v2/categories",
@@ -102,7 +107,7 @@ def rewrite_article_seo(title, summary, site_url):
       "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville", "Sujet principal"],
       "contenu_html": "Corps de l'article en HTML avec sous-titre h2 et lien inclus",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
-      "nom_categorie": "Catégorie courte et pertinente (ex: Faits divers, Politique, Économie, Culture, Sports, Environnement ou Vie locale)"
+      "nom_categorie": "Choisis obligatoirement parmi cette liste exacte : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
     
     headers = {
@@ -202,10 +207,10 @@ def run():
             try:
                 article = rewrite_article_seo(entry.title, clean_summary, WP_URL)
                 
-                cat_id = get_or_create_category(article.get("nom_categorie", "Actualité"))
+                cat_id = get_or_create_category(article.get("nom_categorie", "Midi pyrénées"))
                 
                 tag_ids = []
-                tags_list = article.get("mots_cles_seo", ["Ariège", "Actualité"])
+                tags_list = article.get("mots_cles_seo", ["Ariège", "Actualité locale"])
                 if isinstance(tags_list, list):
                     for t_name in tags_list:
                         if t_name and isinstance(t_name, str):
@@ -241,7 +246,7 @@ def run():
 
                 if res.status_code == 201:
                     articles_created += 1
-                    print(f"    [SUCCÈS - SEO & KEYWORDS COMPLETS] Article publié : {article['titre_seo']}")
+                    print(f"    [SUCCÈS - CATÉGORIE DU MENU & SEO] Article publié : {article['titre_seo']}")
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
