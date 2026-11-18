@@ -2,14 +2,13 @@ name: Veille Actu Ariège
 
 on:
   schedule:
-    - cron: '0 8,12,18 * * *'
+    # Exécution automatique toutes les heures pile
+    - cron: '0 * * * *'
   workflow_dispatch:
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    
-    # Déclaration globale des variables pour tout le job (élimine les erreurs de portée)
     env:
       WP_URL: ${{ secrets.WP_URL }}
       WP_USER: ${{ secrets.WP_USER }}
