@@ -13,19 +13,19 @@ UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
-# Multiples sources ciblées sur l'Ariège et ses villes
+# Sources RSS enrichies : Villes principales + Thématiques (Tourisme, Montagne, Thermal, Vie locale)
 RSS_SOURCES = [
-"https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://news.google.com/rss/search?q=Lavelanet+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://news.google.com/rss/search?q=Tarascon-sur-Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://news.google.com/rss/search?q=Mazeres+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://news.google.com/rss/search?q=Ax-les-Thermes+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-"https://www.ladepeche.fr/ariège/rss.xml",
-"https://actu.fr/occitanie/ariege/rss.xml"
-
+    "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Lavelanet+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Tarascon-sur-Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Mazeres+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Ax-les-Thermes+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://www.ladepeche.fr/ariège/rss.xml",
+    "https://actu.fr/occitanie/ariege/rss.xml"
+    "https://news.google.com/rss/search?q=tourisme+ariege+pyrenees+when:24h&hl=fr&gl=FR&ceid=FR:fr"
 ]
 
 def get_already_published_titles():
@@ -131,15 +131,16 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     Rédige un article d'actualité original, factuel, sans aucun plagiat.
     Contraintes SEO et de mise en forme strictes :
     - Ton journalistique local neutre et fluide.
-    - TAILLE DE TEXTE : Tous les paragraphes doivent obligatoirement utiliser la balise <p style="font-size: 18px; line-height: 1.6;"> pour garantir une lecture confortable et grande.
+    - CHAPÔ (INTRODUCTION) : Commence obligatoirement l'article par un paragraphe de chapô en GRAS et en taille 18px (<p style="font-size: 18px; line-height: 1.6;"><strong>Résumé percutant de l'information en une ou deux phrases.</strong></p>) pour résumer l'actualité.
+    - TAILLE DE TEXTE : Tous les autres paragraphes du corps de texte doivent obligatoirement utiliser la balise <p style="font-size: 18px; line-height: 1.6;">.
     - SOUS-TITRE : Utilise obligatoirement au moins un sous-titre <h2> au milieu du texte (sans <h1>).
-    - Longueur : 350 à 450 mots.
+    - Longueur totale : 350 à 450 mots.
     {linking_instructions}
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
       "titre_seo": "Titre percutant de 45 caractères maximum pour respecter SureRank",
       "slug_url": "url-courte",
       "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville", "Sujet principal"],
-      "contenu_html": "Corps de l'article en HTML avec les paragraphes <p style='font-size: 18px; line-height: 1.6;'>, le sous-titre <h2> et le bloc <blockquote> en italique inclus",
+      "contenu_html": "Corps de l'article en HTML avec le chapô en gras, les paragraphes <p style='font-size: 18px; line-height: 1.6;'>, le sous-titre <h2> et le bloc <blockquote> en italique inclus",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
       "nom_categorie": "Choisis obligatoirement parmi cette liste exacte : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
@@ -239,7 +240,7 @@ def run():
             if not clean_summary:
                 clean_summary = entry.title
 
-            print(f"    [Rédaction SEO : Texte 18px & Citation Italique] {entry.title}")
+            print(f"    [Rédaction SEO : Chapô + Thématiques + Texte 18px] {entry.title}")
             try:
                 article = rewrite_article_seo(entry.title, clean_summary, WP_URL, recent_posts)
                 
@@ -282,7 +283,7 @@ def run():
 
                 if res.status_code == 201:
                     articles_created += 1
-                    print(f"    [SUCCÈS - RENDU OPTIMAL] Article publié : {article['titre_seo']}")
+                    print(f"    [SUCCÈS - ARTICLE PRO] Article publié : {article['titre_seo']}")
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
