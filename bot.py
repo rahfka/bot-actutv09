@@ -1,18 +1,22 @@
 import os
 import json
-import time
 import feedparser
 import requests
 from bs4 import BeautifulSoup
-from google import genai
+from openai import OpenAI
 
 WP_URL = os.environ["WP_URL"].rstrip("/")
 WP_USER = os.environ["WP_USER"]
 WP_APP_PASS = os.environ["WP_APP_PASS"]
-GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
+OPENAI_API_KEY = os.environ["OPENAI_API_KEY"]  # Votre clé OpenRouter collée dans ce secret
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 
-client = genai.Client(api_key=GEMINI_API_KEY)
+# Configuration d'OpenAI pointant vers l'API d'OpenRouter
+client = OpenAI(
+    base_url="https://openrouter.ai/api/v1",
+    api_key=OPENAI_API_KEY,
+)
+
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
@@ -42,30 +46,19 @@ def rewrite_article_seo(title, summary):
     - Ton journalistique local neutre et fluide.
     - HTML propre uniquement avec <p>, <h2> et <ul><li> (sans <h1>, sans style CSS fixe).
     - Longueur : 350 à 450 mots.
-    - Réponds UNIQUEMENT en JSON strict avec ces clés :
+    - Réponds UNIQUEMENT en JSON strict avec ces clés exactes :
       "titre_seo": "Titre accrocheur de 60 caractères max",
       "contenu_html": "Corps de l'article en HTML",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash (ex: pyrenees mountains, french village)"
     """
     
-    # On teste plusieurs modèles de secours si l'un est saturé
-    models_to_try = ["gemini-1.5-flash", "gemini-2.5-flash"]
-    
-    for model_name in models_to_try:
-        for attempt in range(2):
-            try:
-                print(f"    [IA] Tentative avec {model_name} (essai {attempt+1})...")
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config={"response_mime_type": "application/json"}
-                )
-                return json.loads(response.text)
-            except Exception as e:
-                print(f"    [Alerte {model_name}] Échec : {e}. Nouvelle tentative dans 5s...")
-                time.sleep(5)
-                
-    raise Exception("Tous les modèles Gemini sont saturés pour le moment.")
+    # Utilisation d'un modèle ultra-rapide et fiable sur OpenRouter (ex: openai/gpt-4o-mini ou un modèle gratuit)
+    response = client.chat.completions.create(
+        model="openai/gpt-4o-mini",
+        messages=[{"role": "user", "content": prompt}],
+        response_format={"type": "json_object"}
+    )
+    return json.loads(response.choices[0].message.content)
 
 def upload_unsplash_image(keyword, alt_description):
     search_url = "https://api.unsplash.com/search/photos"
@@ -138,7 +131,7 @@ def run():
             if not clean_summary:
                 clean_summary = entry.title
 
-            print(f"    [Rédaction en cours] {entry.title}")
+            print(f"    [Rédaction en cours via OpenRouter] {entry.title}")
             try:
                 article = rewrite_article_seo(entry.title, clean_summary)
                 media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
