@@ -4,6 +4,7 @@ import feedparser
 import requests
 from bs4 import BeautifulSoup
 from datetime import datetime
+from urllib.parse import quote_plus
 
 WP_URL = os.environ["WP_URL"].rstrip("/")
 WP_USER = os.environ["WP_USER"]
@@ -11,8 +12,19 @@ WP_APP_PASS = os.environ["WP_APP_PASS"]
 OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"]
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 
+# Quota maximum d'articles par exécution (remplace l'ancien arrêt strict à 2)
+MAX_ARTICLES_PER_RUN = 15
+
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+
+# Communes et zones suivies pour le maillage interne contextuel
+LOCAL_LOCATIONS = [
+    "Foix", "Pamiers", "Saint-Girons", "Lavelanet", 
+    "Tarascon-sur-Ariège", "Tarascon", "Mazères", "Mazeres", 
+    "Ax-les-Thermes", "Mirepoix", "Saverdun", "Plateau de Beille", 
+    "Couserans", "Toulouse", "Blagnac", "Ariège"
+]
 
 # Sources RSS sécurisées et ciblées sur l'Ariège, ses villes et ses thématiques
 RSS_SOURCES = [
@@ -123,6 +135,53 @@ def get_or_create_tag(tag_name):
     except Exception as e:
         print(f"    [Erreur Tag] {e}")
     return None
+
+def detect_locations(text):
+    """Détecte les communes mentionnées dans le texte pour l'Amélioration B."""
+    plain_text = BeautifulSoup(text, "html.parser").get_text(" ")
+    found = []
+    for loc in LOCAL_LOCATIONS:
+        pattern = r'\b' + re.escape(loc) + r'\b'
+        if re.search(pattern, plain_text, re.IGNORECASE):
+            normalized = "Mazères" if loc.lower() == "mazeres" else loc
+            if normalized not in found:
+                found.append(normalized)
+    return found
+
+def build_local_tags_block(content_html, site_url, category_name, tags_list):
+    """Génère le bloc de liens contextuels par commune (Amélioration B)."""
+    locations = detect_locations(content_html)
+    links_html = []
+
+    for loc in locations[:3]:
+        search_url = f"{site_url}/?s={quote_plus(loc)}"
+        links_html.append(f"<li>Retrouvez toute l'actualité à <a href='{search_url}' title='Actualités {loc}'><strong>{loc}</strong></a> et sur le secteur.</li>")
+
+    if not links_html and tags_list:
+        for kw in tags_list[:2]:
+            if isinstance(kw, str) and kw.strip():
+                search_url = f"{site_url}/?s={quote_plus(kw.strip())}"
+                links_html.append(f"<li>Consultez d'autres articles autour de <a href='{search_url}'><strong>{kw.strip()}</strong></a>.</li>")
+
+    cat_search_url = f"{site_url}/?s={quote_plus(category_name)}"
+    links_html.append(f"<li>Explorez la rubrique <a href='{cat_search_url}'><strong>{category_name}</strong></a> et le <a href='{site_url}/'>fil d'actualité complet</a>.</li>")
+
+    return f"""
+<div class="actutv09-local-hub" style="background:#f8fafc;border:1px solid #e2e8f0;border-left:4px solid #0073aa;border-radius:8px;padding:18px;margin:24px 0;font-size:17px;line-height:1.5;">
+<p style="margin:0 0 10px 0;font-weight:700;color:#0f172a;">📍 Repères &amp; dossiers liés sur Actu TV 09</p>
+<ul style="margin:0;padding-left:20px;color:#334155;">
+{''.join(links_html)}
+</ul>
+</div>
+"""
+
+def append_block_before_schema(html_content, block_html):
+    """Place le bloc de maillage juste avant le script JSON-LD pour garder une structure valide."""
+    json_ld_pattern = re.compile(r'(\s*<script\s+type=["\']application/ld\+json["\'][^>]*>.*?</script>\s*)$', re.IGNORECASE | re.DOTALL)
+    match = json_ld_pattern.search(html_content)
+    if match:
+        return html_content[:match.start()] + block_html + match.group(1)
+    return html_content + block_html
 
 def rewrite_article_seo(title, summary, site_url, recent_posts):
     linking_instructions = ""
@@ -245,6 +304,11 @@ def run():
     articles_created = 0
 
     for rss_url in RSS_SOURCES:
+        # Sécurité de quota global au lieu de l'ancien return à 2 articles
+        if MAX_ARTICLES_PER_RUN is not None and articles_created >= MAX_ARTICLES_PER_RUN:
+            print(f"⚠️ Quota de {MAX_ARTICLES_PER_RUN} articles atteint pour ce cycle. Arrêt.")
+            break
+
         print(f"Lecture du flux : {rss_url}")
         try:
             resp = requests.get(rss_url, headers=HEADERS_RSS, timeout=10)
@@ -256,6 +320,9 @@ def run():
         print(f" -> {len(feed.entries)} articles trouvés")
 
         for entry in feed.entries[:2]:
+            if MAX_ARTICLES_PER_RUN is not None and articles_created >= MAX_ARTICLES_PER_RUN:
+                break
+
             clean_title = clean_source_title(entry.title)
             
             significant_words = [w for w in clean_title.lower().split() if len(w) >= 5 and w != "ariège"]
@@ -268,11 +335,12 @@ def run():
             if not clean_summary:
                 clean_summary = clean_title
 
-            print(f"    [Rédaction Optimisée (Schema.org, Double Image, Encadré)] {clean_title}")
+            print(f"    [Rédaction Optimisée (Schema.org, Double Image, Encadré, Maillage Local)] {clean_title}")
             try:
                 article = rewrite_article_seo(clean_title, clean_summary, WP_URL, recent_posts)
                 
-                cat_id = get_or_create_category(article.get("nom_categorie", "Midi pyrénées"))
+                category_name = article.get("nom_categorie", "Midi pyrénées")
+                cat_id = get_or_create_category(category_name)
                 
                 tag_ids = []
                 tags_list = article.get("mots_cles_seo", ["Ariège", "Actualité locale"])
@@ -283,16 +351,27 @@ def run():
                             if t_id:
                                 tag_ids.append(t_id)
 
+                # Ajout automatique des tags géographiques détectés
+                content_html = article.get("contenu_html", "")
+                detected_locs = detect_locations(content_html + " " + clean_title)
+                for loc_tag in detected_locs[:3]:
+                    loc_id = get_or_create_tag(loc_tag)
+                    if loc_id and loc_id not in tag_ids:
+                        tag_ids.append(loc_id)
+
                 # 1ère image (Mise en avant)
                 media_id, _ = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
 
                 # 2ème image (Insérée au milieu du texte via [IMAGE_2])
                 _, image_url_2 = upload_unsplash_image(article.get("mot_cle_photo_2", "pyrenees nature"), article["titre_seo"])
 
-                content_html = article.get("contenu_html", "")
                 if image_url_2 and "[IMAGE_2]" in content_html:
                     img_tag_html = f'<figure style="margin: 25px 0;"><img src="{image_url_2}" alt="{article["titre_seo"]}" style="width: 100%; border-radius: 8px;" /><figcaption style="font-size: 14px; text-align: center; color: #666; margin-top: 5px;">Illustration thématique - Actu TV 09</figcaption></figure>'
                     content_html = content_html.replace("[IMAGE_2]", img_tag_html)
+
+                # Intégration du bloc de maillage géographique (Amélioration B)
+                local_hub_block = build_local_tags_block(content_html, WP_URL, category_name, tags_list)
+                content_html = append_block_before_schema(content_html, local_hub_block)
 
                 focus_keyword = tags_list[0] if tags_list and isinstance(tags_list, list) else "Ariège"
 
@@ -320,15 +399,18 @@ def run():
                 )
 
                 if res.status_code == 201:
+                    created_post = res.json()
                     articles_created += 1
-                    print(f"    [SUCCÈS - OPTIMISATIONS AVANCÉES OK] Article publié : {article['titre_seo']}")
+                    existing_text += " " + article["titre_seo"].lower()
+                    if "link" in created_post:
+                        recent_posts = [{"title": article["titre_seo"], "link": created_post["link"]}] + recent_posts[:4]
+                    print(f"    [SUCCÈS #{articles_created}] Article publié : {article['titre_seo']}")
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
                 print(f"    [ERREUR TRAITEMENT] : {e}")
 
-            if articles_created >= 2:
-                return
+    print(f"Cycle terminé : {articles_created} article(s) publié(s).")
 
 if __name__ == "__main__":
     run()
