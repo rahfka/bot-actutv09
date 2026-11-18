@@ -13,14 +13,13 @@ UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
-# Multiples sources ciblées sur l'Ariège et ses villes
+# Multiples sources ciblées sur l'Ariège et ses villes (Virgules corrigées partout !)
 RSS_SOURCES = [
     "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
+    "https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Lavelanet+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
-
 ]
 
 def get_already_published_titles():
@@ -123,7 +122,6 @@ def rewrite_article_seo(title, summary, site_url):
 
 def upload_unsplash_image(keyword, alt_description):
     search_url = "https://api.unsplash.com/search/photos"
-    # Système de secours infaillible pour garantir une image à chaque publication
     keywords_to_try = [keyword, "pyrenees landscape", "french countryside"]
     
     photo = None
@@ -217,7 +215,6 @@ def run():
 
                 media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
 
-                # Mot-clé principal injecté pour le module "Keywords Settings" (SureRank)
                 focus_keyword = tags_list[0] if tags_list and isinstance(tags_list, list) else "Ariège"
 
                 post_data = {
@@ -229,7 +226,9 @@ def run():
                     "categories": [cat_id],
                     "tags": tag_ids,
                     "meta": {
-                        "_surerank_keyword": focus_keyword
+                        "_surerank_keyword": focus_keyword,
+                        "surerank_keyword": focus_keyword,
+                        "focus_keyword": focus_keyword
                     }
                 }
 
@@ -253,4 +252,3 @@ def run():
 
 if __name__ == "__main__":
     run()
-
