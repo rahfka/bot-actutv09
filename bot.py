@@ -21,10 +21,11 @@ HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb
 
 # Multiples sources ciblées pour couvrir toute l'Ariège
 RSS_SOURCES = [
-    "https://news.google.com/rss/search?q=Ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Foix+ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Pamiers+ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Saint-Girons+ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr"
+    "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
+    "https://news.google.com/rss/search?q=Lavelanet+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
 ]
 
 def get_already_published_titles():
