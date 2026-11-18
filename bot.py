@@ -16,7 +16,7 @@ WP_APP_PASS = os.environ["WP_APP_PASS"].strip()
 OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"].strip()
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"].strip()
 
-# Maximum d'articles publiés par catégorie à chaque exécution (réduit à 1 ou 2 pour économiser les tokens)
+# Maximum d'articles publiés par catégorie à chaque exécution
 MAX_ARTICLES_PER_CATEGORY = 2
 ENTRIES_PER_FEED = 3
 
@@ -274,7 +274,6 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
         "Content-Type": "application/json"
     }
-    # Limitation stricte des max_tokens pour éviter l'erreur 402 et économiser tes crédits
     payload = {
         "model": "openai/gpt-4o-mini",
         "messages": [{"role": "user", "content": prompt}],
@@ -283,7 +282,7 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     }
 
     response = requests.post(
-        "https://openrouter.ai/api/v1/chat/completions",
+        "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)",
         headers=headers,
         json=payload,
         timeout=30
@@ -303,7 +302,6 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
 
 def upload_unsplash_image(keyword, alt_description):
     search_url = "[https://api.unsplash.com/search/photos](https://api.unsplash.com/search/photos)"
-    # Si la clé Unsplash est absente ou invalide, on utilise une image de secours par défaut de Pyrenees
     keywords_to_try = [keyword, "pyrenees landscape", "mountains nature"]
 
     photo = None
@@ -416,7 +414,6 @@ def run():
                     if loc_id and loc_id not in tag_ids:
                         tag_ids.append(loc_id)
 
-                # Gestion des images (résout le problème SureRank sans image)
                 media_id, _ = upload_unsplash_image(article.get("mot_cle_photo", "pyrenees landscape"), article.get("titre_seo", clean_title))
                 _, image_url_2 = upload_unsplash_image(article.get("mot_cle_photo_2", "pyrenees nature"), article.get("titre_seo", clean_title))
 
@@ -463,8 +460,6 @@ def run():
                     if "link" in created_post:
                         recent_posts = [{"title": titre_final, "link": created_post["link"]}] + recent_posts[:4]
                     print(f"    [SUCCÈS #{articles_created} | {category_name}] {titre_final}")
-                    
-                    # On s'arrête après 1 publication par source pour alterner et lisser les runs sur les 2 heures
                     break
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
