@@ -14,10 +14,10 @@ from bs4 import BeautifulSoup
 WP_URL = os.environ["WP_URL"].strip().strip("[]").rstrip("/")
 WP_USER = os.environ["WP_USER"].strip()
 WP_APP_PASS = os.environ["WP_APP_PASS"].strip()
-OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"].strip()
+GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"].strip()
 
-# Nombre d'articles par catégorie et entrées par flux pour économiser un max de tokens
+# Quotas stricts pour maîtriser les publications et l'usage
 MAX_ARTICLES_PER_CATEGORY = 2
 ENTRIES_PER_FEED = 2
 
@@ -271,41 +271,38 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
       "nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
 
-    headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "Content-Type": "application/json"
-    }
-    # max_tokens abaissé à 1200 pour passer sans encombre avec le solde gratuit actuel
+    # Appel direct à l'API officielle de Google Gemini
+    gemini_url = f"[https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=){GEMINI_API_KEY}"
+    
     payload = {
-        "model": "openai/gpt-4o-mini",
-        "messages": [{"role": "user", "content": prompt}],
-        "response_format": {"type": "json_object"},
-        "max_tokens": 1200
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseMimeType": "application/json"
+        }
     }
 
     response = requests.post(
-        "https://openrouter.ai/api/v1/chat/completions",
-        headers=headers,
+        gemini_url,
+        headers={"Content-Type": "application/json"},
         json=payload,
         timeout=30
     )
 
     if response.status_code != 200:
-        raise RuntimeError(f"OpenRouter HTTP {response.status_code} : {response.text[:300]}")
+        raise RuntimeError(f"Gemini HTTP {response.status_code} : {response.text[:300]}")
 
-    data = parse_json_safely(response.text)
-    choices = data.get("choices")
-    if not choices:
-        raise RuntimeError(f"Réponse OpenRouter sans 'choices' : {str(data)[:300]}")
+    data = response.json()
+    try:
+        content_str = data["candidates"][0]["content"]["parts"][0]["text"]
+    except Exception as e:
+        raise RuntimeError(f"Structure de réponse Gemini inattendue : {str(data)[:300]}") from e
 
-    content_str = (choices[0].get("message", {}).get("content") or "").strip()
     return parse_json_safely(content_str)
 
 
 def upload_unsplash_image(keyword, alt_description):
     search_url = "[https://api.unsplash.com/search/photos](https://api.unsplash.com/search/photos)"
-    # Liste élargie avec des mots-clés de secours infaillibles pour être sûr d'avoir toujours une image
-    keywords_to_try = [keyword, "pyrenees landscape", "mountains nature", "french Pyrenees", "nature landscape"]
+    keywords_to_try = [keyword, "pyrenees landscape", "mountains nature", "french Pyrenees"]
 
     photo = None
     for kw in keywords_to_try:
@@ -319,7 +316,6 @@ def upload_unsplash_image(keyword, alt_description):
         except Exception:
             continue
 
-    # Image de secours ultime par défaut si Unsplash ne répond pas ou rate la recherche
     if not photo:
         img_url = "[https://images.unsplash.com/photo-1506744038136-46273834b3fb](https://images.unsplash.com/photo-1506744038136-46273834b3fb)"
         photographer = "Unsplash"
@@ -368,9 +364,9 @@ def run():
     articles_created = 0
 
     for rss_url in RSS_SOURCES:
-        # Arrêt immédiat des recherches dès que tous les quotas par catégorie sont atteints pour économiser les tokens
+        # Arrêt immédiat des boucles dès que les quotas sont atteints pour économiser l'API
         if all(published_per_category[cat] >= MAX_ARTICLES_PER_CATEGORY for cat in ALLOWED_CATEGORIES):
-            print("    [Info] Quotas atteints pour toutes les catégories. Arrêt anticipé des recherches pour économiser les tokens.")
+            print("    [Info] Quotas atteints pour toutes les catégories. Arrêt anticipé.")
             break
 
         print(f"Lecture du flux : {rss_url}")
@@ -468,7 +464,7 @@ def run():
                         recent_posts = [{"title": titre_final, "link": created_post["link"]}] + recent_posts[:4]
                     print(f"    [SUCCÈS #{articles_created} | {category_name}] {titre_final}")
                     
-                    # Pause de 5 secondes pour laisser respirer l'API et éviter les pics de requêtes
+                    # Petite pause de sécurité entre chaque article
                     time.sleep(5)
                     break
                 else:
