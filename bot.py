@@ -97,17 +97,26 @@ def rewrite_article_seo(title, summary, site_url):
 
 def upload_unsplash_image(keyword, alt_description):
     search_url = "https://api.unsplash.com/search/photos"
-    params = {
-        "query": keyword,
-        "per_page": 1,
-        "orientation": "landscape",
-        "client_id": UNSPLASH_ACCESS_KEY
-    }
-    res = requests.get(search_url, params=params).json()
-    if not res.get("results"):
-        return None
+    
+    # On teste le mot-clé de l'IA, puis un mot-clé de secours si le premier échoue
+    keywords_to_try = [keyword, "pyrenees landscape", "french countryside"]
+    
+    photo = None
+    for kw in keywords_to_try:
+        params = {
+            "query": kw,
+            "per_page": 1,
+            "orientation": "landscape",
+            "client_id": UNSPLASH_ACCESS_KEY
+        }
+        res = requests.get(search_url, params=params).json()
+        if res.get("results"):
+            photo = res["results"][0]
+            break # On a trouvé une photo, on sort de la boucle
 
-    photo = res["results"][0]
+    if not photo:
+        return None # Si vraiment aucune photo n'est trouvée
+
     img_url = photo["urls"]["regular"]
     photographer = photo["user"]["name"]
     photographer_url = photo["user"]["links"]["html"]
