@@ -53,11 +53,11 @@ def rewrite_article_seo(title, summary):
     # Tentatives multiples en cas de forte affluence sur Gemini (Erreur 503)
     for attempt in range(3):
         try:
-            response = client.models.generate_content(
-                model="gemini-3.8-flash",
-                contents=prompt,
-                config={"response_mime_type": "application/json"}
-            )
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt,
+        config={"response_mime_type": "application/json"}
+    )
             return json.loads(response.text)
         except Exception as e:
             print(f"    [Alerte Gemini 503] Tentative {attempt+1} échouée, nouvelle tentative dans 5s...")
