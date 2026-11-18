@@ -8,7 +8,7 @@ from openai import OpenAI
 WP_URL = os.environ["WP_URL"].rstrip("/")
 WP_USER = os.environ["WP_USER"]
 WP_APP_PASS = os.environ["WP_APP_PASS"]
-OPENAI_API_KEY = os.environ["OPENAI_API_KEY"]  # Votre clé OpenRouter collée dans ce secret
+OPENAI_API_KEY = os.environ["OPENAI_API_KEY"]
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 
 # Configuration d'OpenAI pointant vers l'API d'OpenRouter
