@@ -54,6 +54,9 @@ RSS_SOURCES = [
     "https://news.google.com/rss/search?q=conseil+departemental+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
 ]
 
+# Cache pour ne pas re-tester les modèles à chaque article
+CACHED_WORKING_MODEL = None
+
 
 def clean_source_title(raw_title):
     for separator in [" - ", " | ", " – "]:
@@ -226,50 +229,41 @@ def parse_json_safely(raw_text):
     return json.loads(cleaned)
 
 
-def get_available_gemini_model(api_key):
-    """Interroge l'API Google ou utilise directement le modèle stable recommandé."""
-    list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+def get_candidate_gemini_models(api_key):
+    """Récupère et trie les modèles Gemini disponibles du plus récent au plus ancien."""
+    candidates = []
+    list_url = f"[https://generativelanguage.googleapis.com/v1beta/models?key=](https://generativelanguage.googleapis.com/v1beta/models?key=){api_key}"
     try:
         res = requests.get(list_url, timeout=10)
         if res.status_code == 200:
             models_data = res.json().get("models", [])
-            supported_models = []
             for m in models_data:
                 name = m.get("name", "").replace("models/", "")
                 methods = m.get("supportedGenerationMethods", [])
-                if "generateContent" in methods:
-                    supported_models.append(name)
+                if "generateContent" in methods and "gemini" in name.lower():
+                    # On exclut les modèles spécialisés non adaptés (vision pure, embedding, tts, etc.)
+                    if not any(x in name.lower() for x in ["embedding", "tts", "imagen", "veo", "aqa"]):
+                        candidates.append(name)
             
-            # Recherche en priorité d'un modèle flash récent dans la liste
-            for m in supported_models:
-                if "flash" in m.lower():
-                    print(f"    [Info] Modèle détecté automatiquement : {m}")
-                    return m
-            
-            if supported_models:
-                return supported_models[0]
+            # Tri inverse (pour avoir les versions 3.x avant 2.x) avec priorité aux modèles "flash"
+            candidates.sort(key=lambda x: ("flash" in x.lower(), x), reverse=True)
+            if candidates:
+                print(f"    [Info API] Modèles détectés sur votre clé : {candidates[:5]}")
     except Exception as e:
-        print(f"    [Avertissement] Listing dynamique impossible : {e}")
-    
-    # Valeur de secours directe et à jour exigée par l'API
-    return "gemini-3.8-flash"
+        print(f"    [Avertissement] Impossible de lister les modèles : {e}")
 
-            
-            # Priorité aux modèles "flash" récents s'ils existent dans la liste
-            for m in supported_models:
-                if "flash" in m.lower():
-                    return m
-            
-            # Sinon, renvoie le premier modèle compatible trouvé
-            if supported_models:
-                return supported_models[0]
-    except Exception as e:
-        print(f"    [Avertissement] Impossible de lister les modèles dynamiquement : {e}")
-    
-    # Fallback par défaut si l'API de listing échoue
-    return "gemini-2.5-flash"
+    # Ajout de modèles de secours récents au cas où
+    fallbacks = ["gemini-3.8-flash", "gemini-3.0-flash", "gemini-2.5-flash", "gemini-2.0-flash"]
+    for fb in fallbacks:
+        if fb not in candidates:
+            candidates.append(fb)
+
+    return candidates
+
 
 def rewrite_article_seo(title, summary, site_url, recent_posts):
+    global CACHED_WORKING_MODEL
+
     linking_instructions = ""
     if recent_posts:
         posts_list_str = "\n".join([f"- Titre : \"{p['title']}\" | Lien : {p['link']}" for p in recent_posts])
@@ -298,7 +292,7 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     - STRUCTURE & SECONDE IMAGE : Utilise au moins DEUX sous-titres <h2>. Place le marqueur textuel exact [IMAGE_2] juste après le premier sous-titre <h2>.
     - ENCADRÉ PRATIQUE LOCAL : Insère un encadré stylisé : <div style="background: #f4f6f8; border-left: 4px solid #0073aa; padding: 15px; margin: 20px 0; font-size: 18px;"><strong>Point pratique / Météo & Circulation en Ariège :</strong> [Détails pratiques]</div>.
     - TAILLE DE TEXTE : Tous les paragraphes du corps de texte doivent utiliser la balise <p style="font-size: 18px; line-height: 1.6;">.
-    - DONNÉES STRUCTURÉES (SCHEMA.ORG) : À la toute fin du HTML, ajoute un bloc JSON-LD valide : <script type="application/ld+json">{{"@context": "https://schema.org", "@type": "NewsArticle", "headline": "TITRE_ARTICLE", "description": "META_DESCRIPTION"}}</script>.
+    - DONNÉES STRUCTURÉES (SCHEMA.ORG) : À la toute fin du HTML, ajoute un bloc JSON-LD valide : <script type="application/ld+json">{{"@context": "[https://schema.org](https://schema.org)", "@type": "NewsArticle", "headline": "TITRE_ARTICLE", "description": "META_DESCRIPTION"}}</script>.
     - LONGUEUR : 400 à 500 mots.
     
     {linking_instructions}
@@ -314,10 +308,6 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
       "nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
 
-    # Récupération dynamique du meilleur modèle disponible
-    active_model = get_available_gemini_model(GEMINI_API_KEY)
-    gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent?key={GEMINI_API_KEY}"
-    
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -325,23 +315,37 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
         }
     }
 
-    response = requests.post(
-        gemini_url,
-        headers={"Content-Type": "application/json"},
-        json=payload,
-        timeout=30
-    )
+    models_to_try = [CACHED_WORKING_MODEL] if CACHED_WORKING_MODEL else get_candidate_gemini_models(GEMINI_API_KEY)
+    last_error = ""
 
-    if response.status_code != 200:
-        raise RuntimeError(f"Gemini HTTP {response.status_code} (Modèle utilisé: {active_model}) : {response.text[:300]}")
+    for model_name in models_to_try:
+        gemini_url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_name}:generateContent?key={GEMINI_API_KEY}"
+        response = requests.post(
+            gemini_url,
+            headers={"Content-Type": "application/json"},
+            json=payload,
+            timeout=35
+        )
 
-    data = response.json()
-    try:
-        content_str = data["candidates"][0]["content"]["parts"][0]["text"]
-    except Exception as e:
-        raise RuntimeError(f"Structure de réponse Gemini inattendue : {str(data)[:300]}") from e
+        if response.status_code == 200:
+            if CACHED_WORKING_MODEL != model_name:
+                CACHED_WORKING_MODEL = model_name
+                print(f"    [Modèle actif verrouillé] : {model_name}")
+            data = response.json()
+            try:
+                content_str = data["candidates"][0]["content"]["parts"][0]["text"]
+            except Exception as e:
+                raise RuntimeError(f"Structure de réponse Gemini inattendue : {str(data)[:300]}") from e
+            return parse_json_safely(content_str)
+        elif response.status_code == 404:
+            # Ce modèle n'est pas autorisé sur cette clé, on teste le suivant de la liste
+            last_error = f"404 sur {model_name}"
+            CACHED_WORKING_MODEL = None
+            continue
+        else:
+            raise RuntimeError(f"Gemini HTTP {response.status_code} ({model_name}) : {response.text[:300]}")
 
-    return parse_json_safely(content_str)
+    raise RuntimeError(f"Aucun modèle Gemini valide trouvé. Dernière erreur : {last_error} | Détail : {response.text[:300]}")
 
 
 def upload_unsplash_image(keyword, alt_description):
@@ -460,63 +464,4 @@ def run():
                     if loc_id and loc_id not in tag_ids:
                         tag_ids.append(loc_id)
 
-                media_id, _ = upload_unsplash_image(article.get("mot_cle_photo", "pyrenees landscape"), article.get("titre_seo", clean_title))
-                _, image_url_2 = upload_unsplash_image(article.get("mot_cle_photo_2", "pyrenees nature"), article.get("titre_seo", clean_title))
-
-                titre_final = article.get("titre_seo") or clean_title
-
-                if image_url_2 and "[IMAGE_2]" in content_html:
-                    img_tag_html = f'<figure style="margin: 25px 0;"><img src="{image_url_2}" alt="{titre_final}" style="width: 100%; border-radius: 8px;" /><figcaption style="font-size: 14px; text-align: center; color: #666; margin-top: 5px;">Illustration thématique - Actu TV 09</figcaption></figure>'
-                    content_html = content_html.replace("[IMAGE_2]", img_tag_html)
-
-                local_hub_block = build_local_tags_block(content_html, WP_URL, category_name, tags_list)
-                content_html = append_block_before_schema(content_html, local_hub_block)
-
-                focus_keyword = tags_list[0] if tags_list else "Ariège"
-
-                post_data = {
-                    "title": titre_final,
-                    "slug": article.get("slug_url", "actu-ariege"),
-                    "excerpt": article.get("meta_description", ""),
-                    "content": content_html,
-                    "status": "publish",
-                    "featured_media": media_id,
-                    "categories": [cat_id],
-                    "tags": tag_ids,
-                    "meta": {
-                        "_surerank_keyword": focus_keyword,
-                        "surerank_keyword": focus_keyword,
-                        "focus_keyword": focus_keyword
-                    }
-                }
-
-                res = requests.post(
-                    f"{WP_URL}/wp-json/wp/v2/posts",
-                    json=post_data,
-                    auth=(WP_USER, WP_APP_PASS),
-                    headers=HEADERS_WP,
-                    timeout=20
-                )
-
-                if res.status_code == 201:
-                    created_post = res.json()
-                    published_per_category[category_name] += 1
-                    articles_created += 1
-                    existing_text += " " + titre_final.lower()
-                    if "link" in created_post:
-                        recent_posts = [{"title": titre_final, "link": created_post["link"]}] + recent_posts[:4]
-                    print(f"    [SUCCÈS #{articles_created} | {category_name}] {titre_final}")
-                    
-                    time.sleep(5)
-                    break
-                else:
-                    print(f"    [ERREUR WP {res.status_code}] : {res.text}")
-            except Exception as e:
-                print(f"    [ERREUR TRAITEMENT] : {e}")
-                traceback.print_exc()
-
-    print(f"Cycle terminé : {articles_created} article(s) publié(s).")
-
-
-if __name__ == "__main__":
-    run()
+                media_id, _ = upload_unsplash_image
