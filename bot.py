@@ -14,7 +14,7 @@ UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 # Configuration d'OpenAI pointant vers l'API d'OpenRouter
 client = OpenAI(
     base_url="https://openrouter.ai/api/v1",
-    api_key=OPENAI_API_KEY,
+    api_key=OPENROUTER_API_KEY,
 )
 
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
