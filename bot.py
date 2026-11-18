@@ -20,10 +20,11 @@ HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
 RSS_SOURCES = [
-    "https://news.google.com/rss/search?q=Ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Foix+ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Pamiers+ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Saint-Girons+ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr"
+    "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
+    "https://news.google.com/rss/search?q=Lavelanet+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
 ]
 
 def get_already_published_titles():
@@ -38,27 +39,33 @@ def get_already_published_titles():
     return []
 
 def get_or_create_category(category_name):
-    res = requests.get(
-        f"{WP_URL}/wp-json/wp/v2/categories",
-        params={"search": category_name},
-        auth=(WP_USER, WP_APP_PASS),
-        headers=HEADERS_WP
-    )
-    if res.status_code == 200:
-        cats = res.json()
-        for cat in cats:
-            if cat["name"].lower() == category_name.lower():
-                return cat["id"]
-                
-    create_res = requests.post(
-        f"{WP_URL}/wp-json/wp/v2/categories",
-        json={"name": category_name},
-        auth=(WP_USER, WP_APP_PASS),
-        headers=HEADERS_WP
-    )
-    if create_res.status_code == 201:
-        create_res.json()["id"]
-    return None
+    """Vérifie si la catégorie existe sur WordPress, sinon la crée."""
+    try:
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/categories",
+            params={"search": category_name},
+            auth=(WP_USER, WP_APP_PASS),
+            headers=HEADERS_WP
+        )
+        if res.status_code == 200:
+            cats = res.json()
+            for cat in cats:
+                if cat["name"].lower() == category_name.lower():
+                    return cat["id"]
+                    
+        create_res = requests.post(
+            f"{WP_URL}/wp-json/wp/v2/categories",
+            json={"name": category_name},
+            auth=(WP_USER, WP_APP_PASS),
+            headers=HEADERS_WP
+        )
+        if create_res.status_code == 201:
+            return create_res.json()["id"]
+    except Exception as e:
+        print(f"    [Erreur Catégorie] {e}")
+    
+    # Par défaut, retourne l'ID de la catégorie "Non classé" (généralement 1) si échec
+    return 1
 
 def rewrite_article_seo(title, summary, site_url):
     prompt = f"""
@@ -74,7 +81,7 @@ def rewrite_article_seo(title, summary, site_url):
     - IMPORTANT : Dans le corps du texte (<p>), intègre obligatoirement un lien hypertexte contextuel vers le site d'actualité locale (par exemple en faisant référence aux autres actualités du département sur <a href="{site_url}">Actu TV 09</a>) pour assurer le maillage interne.
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
       "titre_seo": "Titre percutant de 50 caractères maximum",
-      "slug_url": "url-courte-de-l-article-en-cinq-mots-max",
+      "slug_url": "url-courte-de-l-article",
       "contenu_html": "Corps de l'article en HTML avec le lien inclus",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
       "nom_categorie": "Catégorie courte et pertinente (ex: Faits divers, Politique, Économie, Culture, Sports, Environnement ou Vie locale)"
@@ -149,4 +156,47 @@ def run():
 
         for entry in feed.entries[:2]:
             significant_words = [w for w in entry.title.lower().split() if len(w) >= 5 and w != "ariège"]
-            if significant_words and all(w in existing_text for w in significant
+            if significant_words and all(w in existing_text for w in significant_words[:3]):
+                print(f"    [Ignoré - déjà publié] {entry.title}")
+                continue
+
+            summary_raw = entry.get("summary", entry.get("description", entry.title))
+            clean_summary = BeautifulSoup(summary_raw, "html.parser").get_text().strip()
+            if not clean_summary:
+                clean_summary = entry.title
+
+            print(f"    [Rédaction SEO en cours via OpenRouter] {entry.title}")
+            try:
+                article = rewrite_article_seo(entry.title, clean_summary, WP_URL)
+                cat_id = get_or_create_category(article.get("nom_categorie", "Actualité"))
+                media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
+
+                post_data = {
+                    "title": article["titre_seo"],
+                    "slug": article.get("slug_url", "actu-ariege"),
+                    "content": article["contenu_html"],
+                    "status": "publish",
+                    "featured_media": media_id,
+                    "categories": [cat_id]
+                }
+
+                res = requests.post(
+                    f"{WP_URL}/wp-json/wp/v2/posts",
+                    json=post_data,
+                    auth=(WP_USER, WP_APP_PASS),
+                    headers=HEADERS_WP
+                )
+
+                if res.status_code == 201:
+                    articles_created += 1
+                    print(f"    [SUCCÈS - SEO OPTIMISÉ] Article publié : {article['titre_seo']}")
+                else:
+                    print(f"    [ERREUR WP {res.status_code}] : {res.text}")
+            except Exception as e:
+                print(f"    [ERREUR TRAITEMENT] : {e}")
+
+            if articles_created >= 2:
+                return
+
+if __name__ == "__main__":
+    run()
