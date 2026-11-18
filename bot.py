@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import time
 import calendar
 import traceback
 from collections import defaultdict
@@ -16,9 +17,9 @@ WP_APP_PASS = os.environ["WP_APP_PASS"].strip()
 OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"].strip()
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"].strip()
 
-# Maximum d'articles publiés par catégorie à chaque exécution
-MAX_ARTICLES_PER_CATEGORY = 2
-ENTRIES_PER_FEED = 3
+# On limite à 1 article par catégorie et 2 flux maximum par run pour éviter le blocage 402
+MAX_ARTICLES_PER_CATEGORY = 1
+ENTRIES_PER_FEED = 2
 
 ALLOWED_CATEGORIES = ["Midi pyrénées", "Faits divers", "Société", "Monde", "Medias"]
 
@@ -282,7 +283,7 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     }
 
     response = requests.post(
-        "https://openrouter.ai/api/v1/chat/completions",
+        "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)",
         headers=headers,
         json=payload,
         timeout=30
@@ -460,6 +461,9 @@ def run():
                     if "link" in created_post:
                         recent_posts = [{"title": titre_final, "link": created_post["link"]}] + recent_posts[:4]
                     print(f"    [SUCCÈS #{articles_created} | {category_name}] {titre_final}")
+                    
+                    # Pause de 5 secondes pour laisser respirer l'API OpenRouter et éviter l'erreur 402
+                    time.sleep(5)
                     break
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
