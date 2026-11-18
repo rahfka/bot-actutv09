@@ -10,12 +10,17 @@ from urllib.parse import quote_plus
 import feedparser
 import requests
 from bs4 import BeautifulSoup
+from google import genai
+from google.genai import types
 
 WP_URL = os.environ["WP_URL"].strip().strip("[]").rstrip("/")
 WP_USER = os.environ["WP_USER"].strip()
 WP_APP_PASS = os.environ["WP_APP_PASS"].strip()
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"].strip()
+
+# Initialisation du client officiel Google GenAI
+client = genai.Client(api_key=GEMINI_API_KEY)
 
 # Quotas stricts pour maîtriser les publications et l'usage
 MAX_ARTICLES_PER_CATEGORY = 2
@@ -53,9 +58,6 @@ RSS_SOURCES = [
     "https://news.google.com/rss/search?q=midi+pyrenees+actualite+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=conseil+departemental+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
 ]
-
-# Cache pour ne pas re-tester les modèles à chaque article
-CACHED_WORKING_MODEL = None
 
 
 def clean_source_title(raw_title):
@@ -229,41 +231,7 @@ def parse_json_safely(raw_text):
     return json.loads(cleaned)
 
 
-def get_candidate_gemini_models(api_key):
-    """Récupère et trie les modèles Gemini disponibles du plus récent au plus ancien."""
-    candidates = []
-    list_url = f"[https://generativelanguage.googleapis.com/v1beta/models?key=](https://generativelanguage.googleapis.com/v1beta/models?key=){api_key}"
-    try:
-        res = requests.get(list_url, timeout=10)
-        if res.status_code == 200:
-            models_data = res.json().get("models", [])
-            for m in models_data:
-                name = m.get("name", "").replace("models/", "")
-                methods = m.get("supportedGenerationMethods", [])
-                if "generateContent" in methods and "gemini" in name.lower():
-                    # On exclut les modèles spécialisés non adaptés (vision pure, embedding, tts, etc.)
-                    if not any(x in name.lower() for x in ["embedding", "tts", "imagen", "veo", "aqa"]):
-                        candidates.append(name)
-            
-            # Tri inverse (pour avoir les versions 3.x avant 2.x) avec priorité aux modèles "flash"
-            candidates.sort(key=lambda x: ("flash" in x.lower(), x), reverse=True)
-            if candidates:
-                print(f"    [Info API] Modèles détectés sur votre clé : {candidates[:5]}")
-    except Exception as e:
-        print(f"    [Avertissement] Impossible de lister les modèles : {e}")
-
-    # Ajout de modèles de secours récents au cas où
-    fallbacks = ["gemini-3.8-flash", "gemini-3.0-flash", "gemini-2.5-flash", "gemini-2.0-flash"]
-    for fb in fallbacks:
-        if fb not in candidates:
-            candidates.append(fb)
-
-    return candidates
-
-
 def rewrite_article_seo(title, summary, site_url, recent_posts):
-    global CACHED_WORKING_MODEL
-
     linking_instructions = ""
     if recent_posts:
         posts_list_str = "\n".join([f"- Titre : \"{p['title']}\" | Lien : {p['link']}" for p in recent_posts])
@@ -308,44 +276,16 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
       "nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
 
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "responseMimeType": "application/json"
-        }
-    }
+    # Utilisation propre du SDK officiel Google GenAI (gère automatiquement les modèles et les connexions)
+    response = client.models.generate_content(
+        model='gemini-2.5-flash',
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json"
+        ),
+    )
 
-    models_to_try = [CACHED_WORKING_MODEL] if CACHED_WORKING_MODEL else get_candidate_gemini_models(GEMINI_API_KEY)
-    last_error = ""
-
-    for model_name in models_to_try:
-        gemini_url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_name}:generateContent?key={GEMINI_API_KEY}"
-        response = requests.post(
-            gemini_url,
-            headers={"Content-Type": "application/json"},
-            json=payload,
-            timeout=35
-        )
-
-        if response.status_code == 200:
-            if CACHED_WORKING_MODEL != model_name:
-                CACHED_WORKING_MODEL = model_name
-                print(f"    [Modèle actif verrouillé] : {model_name}")
-            data = response.json()
-            try:
-                content_str = data["candidates"][0]["content"]["parts"][0]["text"]
-            except Exception as e:
-                raise RuntimeError(f"Structure de réponse Gemini inattendue : {str(data)[:300]}") from e
-            return parse_json_safely(content_str)
-        elif response.status_code == 404:
-            # Ce modèle n'est pas autorisé sur cette clé, on teste le suivant de la liste
-            last_error = f"404 sur {model_name}"
-            CACHED_WORKING_MODEL = None
-            continue
-        else:
-            raise RuntimeError(f"Gemini HTTP {response.status_code} ({model_name}) : {response.text[:300]}")
-
-    raise RuntimeError(f"Aucun modèle Gemini valide trouvé. Dernière erreur : {last_error} | Détail : {response.text[:300]}")
+    return parse_json_safely(response.text)
 
 
 def upload_unsplash_image(keyword, alt_description):
