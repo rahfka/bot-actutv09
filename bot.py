@@ -1,3 +1,5 @@
+# test 123)
+# Actualisation forcée du bot d'actualité Ariège
 import os
 import json
 import feedparser
@@ -5,7 +7,6 @@ import requests
 from bs4 import BeautifulSoup
 from google import genai
 
-# Variables récupérées depuis les GitHub Secrets
 WP_URL = os.environ["WP_URL"].rstrip("/")
 WP_USER = os.environ["WP_USER"]
 WP_APP_PASS = os.environ["WP_APP_PASS"]
@@ -15,7 +16,6 @@ UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 client = genai.Client(api_key=GEMINI_API_KEY)
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 
-# Liste des flux RSS locaux surveillés en Ariège
 RSS_SOURCES = [
     "https://news.google.com/rss/search?q=Ari%C3%A8ge+when:12h&hl=fr&gl=FR&ceid=FR:fr",
     "https://france3-regions.franceinfo.fr/occitanie/ariege/rss.xml",
@@ -28,8 +28,13 @@ def get_already_published_titles():
         auth=(WP_USER, WP_APP_PASS),
         headers=HEADERS_WP
     )
+    print(f"Statut connexion WordPress : {res.status_code}")
     if res.status_code == 200:
-        return [post["title"]["rendered"].lower() for post in res.json()]
+        titles = [post["title"]["rendered"].lower() for post in res.json()]
+        print(f"Articles déjà présents sur le site : {len(titles)}")
+        return titles
+    else:
+        print(f"ERREUR WordPress : {res.text}")
     return []
 
 def rewrite_article_seo(title, summary):
@@ -103,20 +108,28 @@ def run():
     existing_titles = get_already_published_titles()
     articles_created = 0
 
-    # Parcourt chaque source RSS
     for rss_url in RSS_SOURCES:
+        print(f"Inspection du flux : {rss_url}")
         feed = feedparser.parse(rss_url)
-        for entry in feed.entries[:2]: # Prend les 2 plus récents de chaque source
+        print(f"Articles trouvés dans le flux : {len(feed.entries)}")
+        
+        for entry in feed.entries[:2]:
+            print(f" -> Analyse : {entry.title}")
             if any(word in " ".join(existing_titles) for word in entry.title.lower().split()[:4]):
+                print("    [Ignoré] Déjà présent sur le site.")
                 continue
-
+            
             summary_raw = entry.get("summary", entry.get("description", ""))
             clean_summary = BeautifulSoup(summary_raw, "html.parser").get_text()
             
             if len(clean_summary) < 20:
-                continue # Ignore si le résumé est trop vide
+                print("    [Ignoré] Résumé trop court ou vide.")
+                continue
 
+            print("    [OK] Rédaction de l'article avec Gemini...")
             article = rewrite_article_seo(entry.title, clean_summary)
+            
+            print("    [OK] Téléchargement de l'image Unsplash...")
             media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
 
             post_data = {
@@ -126,6 +139,7 @@ def run():
                 "featured_media": media_id
             }
 
+            print("    [OK] Envoi du brouillon vers WordPress...")
             res = requests.post(
                 f"{WP_URL}/wp-json/wp/v2/posts",
                 json=post_data,
@@ -135,10 +149,12 @@ def run():
             
             if res.status_code == 201:
                 articles_created += 1
-                print(f"Brouillon créé : {article['titre_seo']}")
+                print(f"    [SUCCÈS] Brouillon créé : {article['titre_seo']}")
+            else:
+                print(f"    [ERREUR WP] Code {res.status_code} : {res.text}")
                 
-            if articles_created >= 3:
-                return # Limite à 3 articles par heure max pour ne pas saturer le site
+            if articles_created >= 2:
+                return
 
 if __name__ == "__main__":
     run()
