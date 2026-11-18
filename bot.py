@@ -172,7 +172,7 @@ def upload_unsplash_image(keyword, alt_description):
         )
         return media_id
     return None
-
+    
 def run():
     existing_titles = get_already_published_titles()
     existing_text = " ".join(existing_titles)
@@ -217,6 +217,9 @@ def run():
 
                 media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
 
+                # Mot-clé principal injecté pour le module "Keywords Settings" (SureRank)
+                focus_keyword = tags_list[0] if tags_list and isinstance(tags_list, list) else "Ariège"
+
                 post_data = {
                     "title": article["titre_seo"],
                     "slug": article.get("slug_url", "actu-ariege"),
@@ -224,7 +227,10 @@ def run():
                     "status": "publish",
                     "featured_media": media_id,
                     "categories": [cat_id],
-                    "tags": tag_ids
+                    "tags": tag_ids,
+                    "meta": {
+                        "_surerank_keyword": focus_keyword
+                    }
                 }
 
                 res = requests.post(
@@ -236,7 +242,7 @@ def run():
 
                 if res.status_code == 201:
                     articles_created += 1
-                    print(f"    [SUCCÈS - TOTALEMENT OPTIMISÉ] Article publié : {article['titre_seo']}")
+                    print(f"    [SUCCÈS - SEO & KEYWORDS COMPLETS] Article publié : {article['titre_seo']}")
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
@@ -247,3 +253,4 @@ def run():
 
 if __name__ == "__main__":
     run()
+
