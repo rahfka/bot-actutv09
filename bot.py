@@ -1,4 +1,3 @@
-# test 123)
 # Actualisation forcée du bot d'actualité Ariège
 import os
 import json
