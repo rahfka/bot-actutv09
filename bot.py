@@ -10,17 +10,12 @@ from urllib.parse import quote_plus
 import feedparser
 import requests
 from bs4 import BeautifulSoup
-from google import genai
-from google.genai import types
 
 WP_URL = os.environ["WP_URL"].strip().strip("[]").rstrip("/")
 WP_USER = os.environ["WP_USER"].strip()
 WP_APP_PASS = os.environ["WP_APP_PASS"].strip()
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"].strip()
-
-# Initialisation du client officiel Google GenAI
-client = genai.Client(api_key=GEMINI_API_KEY)
 
 # Quotas stricts pour maîtriser les publications et l'usage
 MAX_ARTICLES_PER_CATEGORY = 2
@@ -276,16 +271,30 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
       "nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
 
-    # Utilisation propre du SDK officiel Google GenAI (gère automatiquement les modèles et les connexions)
-    response = client.models.generate_content(
-        model='gemini-2.5-flash',
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json"
-        ),
+    # Endpoint HTTP direct stable
+    gemini_url = f"[https://generativelanguage.googleapis.com/v1/models/gemini-1.5-flash:generateContent?key=](https://generativelanguage.googleapis.com/v1/models/gemini-1.5-flash:generateContent?key=){GEMINI_API_KEY}"
+    
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}]
+    }
+
+    response = requests.post(
+        gemini_url,
+        headers={"Content-Type": "application/json"},
+        json=payload,
+        timeout=30
     )
 
-    return parse_json_safely(response.text)
+    if response.status_code != 200:
+        raise RuntimeError(f"Gemini HTTP {response.status_code} : {response.text[:300]}")
+
+    data = response.json()
+    try:
+        content_str = data["candidates"][0]["content"]["parts"][0]["text"]
+    except Exception as e:
+        raise RuntimeError(f"Structure de réponse Gemini inattendue : {str(data)[:300]}") from e
+
+    return parse_json_safely(content_str)
 
 
 def upload_unsplash_image(keyword, alt_description):
@@ -446,7 +455,7 @@ def run():
                     created_post = res.json()
                     published_per_category[category_name] += 1
                     articles_created += 1
-                    existing_text += " " + titre_final.lower()
+                    existing_text += " " + titre_header = titre_final.lower()
                     if "link" in created_post:
                         recent_posts = [{"title": titre_final, "link": created_post["link"]}] + recent_posts[:4]
                     print(f"    [SUCCÈS #{articles_created} | {category_name}] {titre_final}")
