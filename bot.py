@@ -226,6 +226,34 @@ def parse_json_safely(raw_text):
     return json.loads(cleaned)
 
 
+def get_available_gemini_model(api_key):
+    """Interroge l'API Google pour trouver dynamiquement un modèle compatible generateContent."""
+    list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+    try:
+        res = requests.get(list_url, timeout=10)
+        if res.status_code == 200:
+            models_data = res.json().get("models", [])
+            supported_models = []
+            for m in models_data:
+                name = m.get("name", "").replace("models/", "")
+                methods = m.get("supportedGenerationMethods", [])
+                if "generateContent" in methods:
+                    supported_models.append(name)
+            
+            # Priorité aux modèles "flash" récents s'ils existent dans la liste
+            for m in supported_models:
+                if "flash" in m.lower():
+                    return m
+            
+            # Sinon, renvoie le premier modèle compatible trouvé
+            if supported_models:
+                return supported_models[0]
+    except Exception as e:
+        print(f"    [Avertissement] Impossible de lister les modèles dynamiquement : {e}")
+    
+    # Fallback par défaut si l'API de listing échoue
+    return "gemini-2.5-flash"
+
 def rewrite_article_seo(title, summary, site_url, recent_posts):
     linking_instructions = ""
     if recent_posts:
@@ -255,7 +283,7 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     - STRUCTURE & SECONDE IMAGE : Utilise au moins DEUX sous-titres <h2>. Place le marqueur textuel exact [IMAGE_2] juste après le premier sous-titre <h2>.
     - ENCADRÉ PRATIQUE LOCAL : Insère un encadré stylisé : <div style="background: #f4f6f8; border-left: 4px solid #0073aa; padding: 15px; margin: 20px 0; font-size: 18px;"><strong>Point pratique / Météo & Circulation en Ariège :</strong> [Détails pratiques]</div>.
     - TAILLE DE TEXTE : Tous les paragraphes du corps de texte doivent utiliser la balise <p style="font-size: 18px; line-height: 1.6;">.
-    - DONNÉES STRUCTURÉES (SCHEMA.ORG) : À la toute fin du HTML, ajoute un bloc JSON-LD valide : <script type="application/ld+json">{{"@context": "[https://schema.org](https://schema.org)", "@type": "NewsArticle", "headline": "TITRE_ARTICLE", "description": "META_DESCRIPTION"}}</script>.
+    - DONNÉES STRUCTURÉES (SCHEMA.ORG) : À la toute fin du HTML, ajoute un bloc JSON-LD valide : <script type="application/ld+json">{{"@context": "https://schema.org", "@type": "NewsArticle", "headline": "TITRE_ARTICLE", "description": "META_DESCRIPTION"}}</script>.
     - LONGUEUR : 400 à 500 mots.
     
     {linking_instructions}
@@ -271,7 +299,9 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
       "nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
 
-    gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY}"
+    # Récupération dynamique du meilleur modèle disponible
+    active_model = get_available_gemini_model(GEMINI_API_KEY)
+    gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent?key={GEMINI_API_KEY}"
     
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
@@ -288,7 +318,7 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     )
 
     if response.status_code != 200:
-        raise RuntimeError(f"Gemini HTTP {response.status_code} : {response.text[:300]}")
+        raise RuntimeError(f"Gemini HTTP {response.status_code} (Modèle utilisé: {active_model}) : {response.text[:300]}")
 
     data = response.json()
     try:
