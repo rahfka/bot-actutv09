@@ -1,4 +1,4 @@
-name: Publication Auto Actutv09
+name: Run Bot Clean
 
 on:
   workflow_dispatch: 
