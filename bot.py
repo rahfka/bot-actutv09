@@ -54,6 +54,8 @@ RSS_SOURCES = [
     "https://news.google.com/rss/search?q=conseil+departemental+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
 ]
 
+CACHED_WORKING_MODEL = None
+
 
 def clean_source_title(raw_title):
     for separator in [" - ", " | ", " – "]:
@@ -226,7 +228,35 @@ def parse_json_safely(raw_text):
     return json.loads(cleaned)
 
 
+def get_candidate_gemini_models(api_key):
+    candidates = []
+    list_url = "[https://generativelanguage.googleapis.com/v1beta/models](https://generativelanguage.googleapis.com/v1beta/models)"
+    try:
+        res = requests.get(list_url, params={"key": api_key}, timeout=10)
+        if res.status_code == 200:
+            models_data = res.json().get("models", [])
+            for m in models_data:
+                name = m.get("name", "").replace("models/", "")
+                methods = m.get("supportedGenerationMethods", [])
+                if "generateContent" in methods and "gemini" in name.lower():
+                    if not any(x in name.lower() for x in ["embedding", "tts", "imagen", "veo", "aqa"]):
+                        candidates.append(name)
+            candidates.sort(key=lambda x: ("flash" in x.lower(), x), reverse=True)
+            if candidates:
+                print(f"    [Info API] Modèles détectés : {candidates[:5]}")
+    except Exception as e:
+        print(f"    [Avertissement] Impossible de lister les modèles : {e}")
+
+    for fb in ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]:
+        if fb not in candidates:
+            candidates.append(fb)
+
+    return candidates
+
+
 def rewrite_article_seo(title, summary, site_url, recent_posts):
+    global CACHED_WORKING_MODEL
+
     linking_instructions = ""
     if recent_posts:
         posts_list_str = "\n".join([f"- Titre : \"{p['title']}\" | Lien : {p['link']}" for p in recent_posts])
@@ -271,30 +301,46 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
       "nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
 
-    # Endpoint HTTP direct stable
-    gemini_url = f"[https://generativelanguage.googleapis.com/v1/models/gemini-1.5-flash:generateContent?key=](https://generativelanguage.googleapis.com/v1/models/gemini-1.5-flash:generateContent?key=){GEMINI_API_KEY}"
-    
     payload = {
-        "contents": [{"parts": [{"text": prompt}]}]
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseMimeType": "application/json"
+        }
     }
 
-    response = requests.post(
-        gemini_url,
-        headers={"Content-Type": "application/json"},
-        json=payload,
-        timeout=30
-    )
+    models_to_try = [CACHED_WORKING_MODEL] if CACHED_WORKING_MODEL else get_candidate_gemini_models(GEMINI_API_KEY)
+    last_error = ""
+    response = None
 
-    if response.status_code != 200:
-        raise RuntimeError(f"Gemini HTTP {response.status_code} : {response.text[:300]}")
+    for model_name in models_to_try:
+        gemini_url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_name}:generateContent"
+        response = requests.post(
+            gemini_url,
+            params={"key": GEMINI_API_KEY},
+            headers={"Content-Type": "application/json"},
+            json=payload,
+            timeout=35
+        )
 
-    data = response.json()
-    try:
-        content_str = data["candidates"][0]["content"]["parts"][0]["text"]
-    except Exception as e:
-        raise RuntimeError(f"Structure de réponse Gemini inattendue : {str(data)[:300]}") from e
+        if response.status_code == 200:
+            if CACHED_WORKING_MODEL != model_name:
+                CACHED_WORKING_MODEL = model_name
+                print(f"    [Modèle actif verrouillé] : {model_name}")
+            data = response.json()
+            try:
+                content_str = data["candidates"][0]["content"]["parts"][0]["text"]
+            except Exception as e:
+                raise RuntimeError(f"Structure de réponse Gemini inattendue : {str(data)[:300]}") from e
+            return parse_json_safely(content_str)
+        elif response.status_code == 404:
+            last_error = f"404 sur {model_name}"
+            CACHED_WORKING_MODEL = None
+            continue
+        else:
+            raise RuntimeError(f"Gemini HTTP {response.status_code} ({model_name}) : {response.text[:300]}")
 
-    return parse_json_safely(content_str)
+    detail = response.text[:300] if response is not None else ""
+    raise RuntimeError(f"Aucun modèle Gemini valide trouvé. Dernière erreur : {last_error} | Détail : {detail}")
 
 
 def upload_unsplash_image(keyword, alt_description):
@@ -455,7 +501,7 @@ def run():
                     created_post = res.json()
                     published_per_category[category_name] += 1
                     articles_created += 1
-                    existing_text += " " + titre_header = titre_final.lower()
+                    existing_text += " " + titre_final.lower()
                     if "link" in created_post:
                         recent_posts = [{"title": titre_final, "link": created_post["link"]}] + recent_posts[:4]
                     print(f"    [SUCCÈS #{articles_created} | {category_name}] {titre_final}")
