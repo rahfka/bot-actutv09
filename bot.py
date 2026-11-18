@@ -17,9 +17,7 @@ HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
 RSS_SOURCES = [
-    "https://news.google.com/rss/search?q=Ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://france3-regions.franceinfo.fr/occitanie/ariege/flux.xml",
-    "https://actu.fr/occitanie/ariege_09/feed/"
+    "https://news.google.com/rss/search?q=Ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr"
 ]
 
 def get_already_published_titles():
@@ -50,17 +48,16 @@ def rewrite_article_seo(title, summary):
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash (ex: pyrenees mountains, french village)"
     """
     
-    # Tentatives multiples en cas de forte affluence sur Gemini (Erreur 503)
     for attempt in range(3):
         try:
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=prompt,
-        config={"response_mime_type": "application/json"}
-    )
+            response = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=prompt,
+                config={"response_mime_type": "application/json"}
+            )
             return json.loads(response.text)
         except Exception as e:
-            print(f"    [Alerte Gemini 503] Tentative {attempt+1} échouée, nouvelle tentative dans 5s...")
+            print(f"    [Alerte Gemini] Tentative {attempt+1} échouée, nouvelle tentative dans 5s...")
             time.sleep(5)
     raise Exception("Gemini reste indisponible après 3 tentatives.")
 
