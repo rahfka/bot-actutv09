@@ -15,16 +15,17 @@ HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb
 
 # Multiples sources ciblées sur l'Ariège et ses villes
 RSS_SOURCES = [
-    "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Lavelanet+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Tarascon-sur-Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Mazeres+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Ax-les-Thermes+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://www.ladepeche.fr/ariège/rss.xml", 
-    "https://actu.fr/occitanie/ariege/rss.xml"
+"https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://news.google.com/rss/search?q=Lavelanet+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://news.google.com/rss/search?q=Tarascon-sur-Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://news.google.com/rss/search?q=Mazeres+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://news.google.com/rss/search?q=Ax-les-Thermes+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://www.ladepeche.fr/ariège/rss.xml",
+"https://actu.fr/occitanie/ariege/rss.xml"
+
 ]
 
 def get_already_published_titles():
@@ -37,8 +38,22 @@ def get_already_published_titles():
         return [post["title"]["rendered"].lower() for post in res.json()]
     return []
 
+def get_recent_posts_for_internal_linking():
+    """Récupère les derniers articles publiés sur le site pour faire du maillage interne naturel."""
+    try:
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/posts?per_page=5&status=publish",
+            auth=(WP_USER, WP_APP_PASS),
+            headers=HEADERS_WP
+        )
+        if res.status_code == 200:
+            posts = res.json()
+            return [{"title": p["title"]["rendered"], "link": p["link"]} for p in posts]
+    except Exception as e:
+        print(f"    [Erreur Maillage Interne] {e}")
+    return []
+
 def get_or_create_category(category_name):
-    # Sécurité : on s'assure que la catégorie choisie fait bien partie des vôtres, sinon "Midi pyrénées" par défaut
     allowed_categories = ["Midi pyrénées", "Faits divers", "Société", "Monde", "Medias"]
     if category_name not in allowed_categories:
         category_name = "Midi pyrénées"
@@ -94,7 +109,20 @@ def get_or_create_tag(tag_name):
         print(f"    [Erreur Tag] {e}")
     return None
 
-def rewrite_article_seo(title, summary, site_url):
+def rewrite_article_seo(title, summary, site_url, recent_posts):
+    # Construction du texte d'aide pour le maillage interne
+    linking_instructions = ""
+    if recent_posts:
+        posts_list_str = "\n".join([f"- Titre : \"{p['title']}\" | Lien : {p['link']}" for p in recent_posts])
+        linking_instructions = f"""
+    - MAILLAGE INTERNE OBLIGATOIRE : Dans le corps du texte (<p>), intègre naturellement un lien hypertexte pointant vers l'un de ces articles déjà publiés sur le site en utilisant son titre exact comme ancre :
+    {posts_list_str}
+    """
+    else:
+        linking_instructions = f"""
+    - MAILLAGE INTERNE OBLIGATOIRE : Dans le corps du texte (<p>), intègre un lien hypertexte contextuel vers la page d'accueil du site (<a href="{site_url}">Actu TV 09</a>).
+    """
+
     prompt = f"""
     Tu es journaliste local en Ariège (09). À partir de cette information :
     Titre : {title}
@@ -104,13 +132,13 @@ def rewrite_article_seo(title, summary, site_url):
     Contraintes SEO strictes :
     - Ton journalistique local neutre et fluide.
     - HTML propre : utilise obligatoirement au moins un sous-titre <h2> au milieu du texte, ainsi que des paragraphes <p> (sans <h1>, sans style CSS fixe).
-    - Longueur : 500 à 900 mots.
-    - IMPORTANT : Dans le corps du texte (<p>), intègre obligatoirement un lien hypertexte contextuel vers le site d'actualité locale (<a href="{site_url}">Actu TV 09</a>) pour assurer le maillage interne.
+    - Longueur : 350 à 450 mots.
+    {linking_instructions}
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
       "titre_seo": "Titre percutant de 45 caractères maximum pour respecter SureRank",
       "slug_url": "url-courte",
       "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville", "Sujet principal"],
-      "contenu_html": "Corps de l'article en HTML avec sous-titre h2 et lien inclus",
+      "contenu_html": "Corps de l'article en HTML avec sous-titre h2 et le lien de maillage interne inclus",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
       "nom_categorie": "Choisis obligatoirement parmi cette liste exacte : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
@@ -184,6 +212,10 @@ def upload_unsplash_image(keyword, alt_description):
 def run():
     existing_titles = get_already_published_titles()
     existing_text = " ".join(existing_titles)
+    
+    # Récupération des articles récents pour alimenter le maillage interne
+    recent_posts = get_recent_posts_for_internal_linking()
+    
     articles_created = 0
 
     for rss_url in RSS_SOURCES:
@@ -208,9 +240,10 @@ def run():
             if not clean_summary:
                 clean_summary = entry.title
 
-            print(f"    [Rédaction SEO OpenRouter en cours] {entry.title}")
+            print(f"    [Rédaction SEO OpenRouter avec Maillage Interne] {entry.title}")
             try:
-                article = rewrite_article_seo(entry.title, clean_summary, WP_URL)
+                # On transmet les articles récents à l'IA pour qu'elle puisse créer les liens
+                article = rewrite_article_seo(entry.title, clean_summary, WP_URL, recent_posts)
                 
                 cat_id = get_or_create_category(article.get("nom_categorie", "Midi pyrénées"))
                 
@@ -251,7 +284,7 @@ def run():
 
                 if res.status_code == 201:
                     articles_created += 1
-                    print(f"    [SUCCÈS - CATÉGORIE DU MENU & SEO] Article publié : {article['titre_seo']}")
+                    print(f"    [SUCCÈS - MAILLAGE & SEO OK] Article publié : {article['titre_seo']}")
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
