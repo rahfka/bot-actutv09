@@ -1,11 +1,12 @@
 import os
 import re
 import json
+from collections import defaultdict
+from urllib.parse import quote_plus
+
 import feedparser
 import requests
 from bs4 import BeautifulSoup
-from datetime import datetime
-from urllib.parse import quote_plus
 
 WP_URL = os.environ["WP_URL"].rstrip("/")
 WP_USER = os.environ["WP_USER"]
@@ -13,8 +14,10 @@ WP_APP_PASS = os.environ["WP_APP_PASS"]
 OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"]
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 
-# Quota maximum d'articles par exécution (remplace l'ancien arrêt strict à 2)
-MAX_ARTICLES_PER_RUN = 15
+# Maximum d'articles publiés par catégorie à chaque exécution
+MAX_ARTICLES_PER_CATEGORY = 3
+
+ALLOWED_CATEGORIES = ["Midi pyrénées", "Faits divers", "Société", "Monde", "Medias"]
 
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -58,6 +61,30 @@ def clean_source_title(raw_title):
     return raw_title.strip()
 
 
+def sort_entries_by_recency(entries):
+    """Trie les entrées RSS de la plus récente à la plus ancienne."""
+    def entry_timestamp(entry):
+        parsed = entry.get("published_parsed") or entry.get("updated_parsed")
+        if parsed:
+            try:
+                import calendar
+                return calendar.timegm(parsed)
+            except Exception:
+                return 0
+        return 0
+
+    return sorted(entries, key=entry_timestamp, reverse=True)
+
+
+def normalize_category(category_name):
+    if category_name in ALLOWED_CATEGORIES:
+        return category_name
+    for cat in ALLOWED_CATEGORIES:
+        if cat.lower() == str(category_name).strip().lower():
+            return cat
+    return "Midi pyrénées"
+
+
 def get_already_published_titles():
     res = requests.get(
         f"{WP_URL}/wp-json/wp/v2/posts?per_page=50&status=any",
@@ -88,9 +115,7 @@ def get_recent_posts_for_internal_linking():
 
 
 def get_or_create_category(category_name):
-    allowed_categories = ["Midi pyrénées", "Faits divers", "Société", "Monde", "Medias"]
-    if category_name not in allowed_categories:
-        category_name = "Midi pyrénées"
+    category_name = normalize_category(category_name)
 
     try:
         res = requests.get(
@@ -150,7 +175,7 @@ def get_or_create_tag(tag_name):
 
 
 def detect_locations(text):
-    """Détecte les communes mentionnées dans le texte pour l'Amélioration B."""
+    """Détecte les communes mentionnées dans le texte pour le maillage interne."""
     plain_text = BeautifulSoup(text, "html.parser").get_text(" ")
     found = []
     for loc in LOCAL_LOCATIONS:
@@ -163,7 +188,7 @@ def detect_locations(text):
 
 
 def build_local_tags_block(content_html, site_url, category_name, tags_list):
-    """Génère le bloc de liens contextuels par commune (Amélioration B)."""
+    """Génère le bloc de liens contextuels par commune."""
     locations = detect_locations(content_html)
     links_html = []
 
@@ -340,11 +365,12 @@ def run():
     existing_text = " ".join(existing_titles)
 
     recent_posts = get_recent_posts_for_internal_linking()
+    published_per_category = defaultdict(int)
     articles_created = 0
 
     for rss_url in RSS_SOURCES:
-        if MAX_ARTICLES_PER_RUN is not None and articles_created >= MAX_ARTICLES_PER_RUN:
-            print(f"⚠️ Quota de {MAX_ARTICLES_PER_RUN} articles atteint pour ce cycle. Arrêt.")
+        if all(published_per_category[cat] >= MAX_ARTICLES_PER_CATEGORY for cat in ALLOWED_CATEGORIES):
+            print(f"✅ Quota de {MAX_ARTICLES_PER_CATEGORY} articles atteint sur toutes les catégories.")
             break
 
         print(f"Lecture du flux : {rss_url}")
@@ -355,10 +381,11 @@ def run():
             print(f"Erreur lecture flux : {e}")
             continue
 
-        print(f" -> {len(feed.entries)} articles trouvés")
+        sorted_entries = sort_entries_by_recency(feed.entries)
+        print(f" -> {len(sorted_entries)} articles trouvés (triés du plus récent au plus ancien)")
 
-        for entry in feed.entries[:2]:
-            if MAX_ARTICLES_PER_RUN is not None and articles_created >= MAX_ARTICLES_PER_RUN:
+        for entry in sorted_entries[:5]:
+            if all(published_per_category[cat] >= MAX_ARTICLES_PER_CATEGORY for cat in ALLOWED_CATEGORIES):
                 break
 
             clean_title = clean_source_title(entry.title)
@@ -373,11 +400,15 @@ def run():
             if not clean_summary:
                 clean_summary = clean_title
 
-            print(f"    [Rédaction Optimisée (Schema.org, Double Image, Encadré, Maillage Local)] {clean_title}")
+            print(f"    [Rédaction Optimisée] {clean_title}")
             try:
                 article = rewrite_article_seo(clean_title, clean_summary, WP_URL, recent_posts)
+                category_name = normalize_category(article.get("nom_categorie", "Midi pyrénées"))
 
-                category_name = article.get("nom_categorie", "Midi pyrénées")
+                if published_per_category[category_name] >= MAX_ARTICLES_PER_CATEGORY:
+                    print(f"    [Ignoré - quota {MAX_ARTICLES_PER_CATEGORY} atteint pour '{category_name}'] {clean_title}")
+                    continue
+
                 cat_id = get_or_create_category(category_name)
 
                 tag_ids = []
@@ -414,7 +445,6 @@ def run():
                     )
                     content_html = content_html.replace("[IMAGE_2]", img_tag_html)
 
-                # Intégration du bloc de maillage géographique (Amélioration B)
                 local_hub_block = build_local_tags_block(content_html, WP_URL, category_name, tags_list)
                 content_html = append_block_before_schema(content_html, local_hub_block)
 
@@ -446,17 +476,24 @@ def run():
 
                 if res.status_code == 201:
                     created_post = res.json()
+                    published_per_category[category_name] += 1
                     articles_created += 1
                     existing_text += " " + article["titre_seo"].lower()
                     if "link" in created_post:
                         recent_posts = [{"title": article["titre_seo"], "link": created_post["link"]}] + recent_posts[:4]
-                    print(f"    [SUCCÈS #{articles_created}] Article publié : {article['titre_seo']}")
+                    print(
+                        f"    [SUCCÈS #{articles_created} | {category_name}: "
+                        f"{published_per_category[category_name]}/{MAX_ARTICLES_PER_CATEGORY}] {article['titre_seo']}"
+                    )
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
                 print(f"    [ERREUR TRAITEMENT] : {e}")
 
-    print(f"Cycle terminé : {articles_created} article(s) publié(s).")
+    print(
+        f"Cycle terminé : {articles_created} article(s) publié(s) | "
+        f"Détail par catégorie : {dict(published_per_category)}"
+    )
 
 
 if __name__ == "__main__":
