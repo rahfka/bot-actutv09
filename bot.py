@@ -14,7 +14,7 @@ UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 # Configuration d'OpenAI pointant vers l'API d'OpenRouter
 client = OpenAI(
     base_url="https://openrouter.ai/api/v1",
-    api_key=OPENROUTER_API_KEY,
+    api_key=OPENAI_API_KEY,
 )
 
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
@@ -35,6 +35,30 @@ def get_already_published_titles():
         return [post["title"]["rendered"].lower() for post in res.json()]
     return []
 
+def get_or_create_category(category_name):
+    """Vérifie si la catégorie existe sur WordPress, sinon la crée."""
+    res = requests.get(
+        f"{WP_URL}/wp-json/wp/v2/categories",
+        params={"search": category_name},
+        auth=(WP_USER, WP_APP_PASS),
+        headers=HEADERS_WP
+    )
+    if res.status_code == 200:
+        cats = res.json()
+        for cat in cats:
+            if cat["name"].lower() == category_name.lower():
+                return cat["id"]
+                
+    create_res = requests.post(
+        f"{WP_URL}/wp-json/wp/v2/categories",
+        json={"name": category_name},
+        auth=(WP_USER, WP_APP_PASS),
+        headers=HEADERS_WP
+    )
+    if create_res.status_code == 201:
+        return create_res.json()["id"]
+    return None
+
 def rewrite_article_seo(title, summary):
     prompt = f"""
     Tu es journaliste local en Ariège (09). À partir de cette information :
@@ -46,13 +70,13 @@ def rewrite_article_seo(title, summary):
     - Ton journalistique local neutre et fluide.
     - HTML propre uniquement avec <p>, <h2> et <ul><li> (sans <h1>, sans style CSS fixe).
     - Longueur : 350 à 450 mots.
-    - Réponds UNIQUEMENT en JSON strict avec ces clés exactes :
+    - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
       "titre_seo": "Titre accrocheur de 60 caractères max",
       "contenu_html": "Corps de l'article en HTML",
-      "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash (ex: pyrenees mountains, french village)"
+      "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
+      "nom_categorie": "Catégorie courte et pertinente (ex: Faits divers, Politique, Économie, Culture, Sports, Environnement ou Vie locale)"
     """
     
-    # Utilisation d'un modèle ultra-rapide et fiable sur OpenRouter (ex: openai/gpt-4o-mini ou un modèle gratuit)
     response = client.chat.completions.create(
         model="openai/gpt-4o-mini",
         messages=[{"role": "user", "content": prompt}],
@@ -134,13 +158,18 @@ def run():
             print(f"    [Rédaction en cours via OpenRouter] {entry.title}")
             try:
                 article = rewrite_article_seo(entry.title, clean_summary)
+                
+                # Récupération ou création automatique de la catégorie sur WordPress
+                cat_id = get_or_create_category(article.get("nom_categorie", "Actualité"))
+                
                 media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
 
                 post_data = {
                     "title": article["titre_seo"],
                     "content": article["contenu_html"],
-                    "status": "draft",
-                    "featured_media": media_id
+                    "status": "publish",  # Publication automatique directe
+                    "featured_media": media_id,
+                    "categories": [cat_id] if cat_id else []
                 }
 
                 res = requests.post(
@@ -152,7 +181,7 @@ def run():
 
                 if res.status_code == 201:
                     articles_created += 1
-                    print(f"    [SUCCÈS] Brouillon créé : {article['titre_seo']}")
+                    print(f"    [SUCCÈS - PUBLIÉ] Article publié dans '{article.get('nom_categorie')}' : {article['titre_seo']}")
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
