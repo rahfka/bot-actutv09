@@ -3,7 +3,6 @@ import json
 import feedparser
 import requests
 from bs4 import BeautifulSoup
-from openai import OpenAI
 
 WP_URL = os.environ["WP_URL"].rstrip("/")
 WP_USER = os.environ["WP_USER"]
@@ -11,20 +10,17 @@ WP_APP_PASS = os.environ["WP_APP_PASS"]
 OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"]
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 
-client = OpenAI(
-    base_url="https://openrouter.ai/api/v1",
-    api_key=OPENROUTER_API_KEY,
-)
-
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
+# Multiples sources ciblées sur l'Ariège et ses villes
 RSS_SOURCES = [
     "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
     "https://news.google.com/rss/search?q=Lavelanet+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
+
 ]
 
 def get_already_published_titles():
@@ -64,7 +60,6 @@ def get_or_create_category(category_name):
     return 1
 
 def get_or_create_tag(tag_name):
-    """Vérifie si l'étiquette existe sur WordPress, sinon la crée et retourne son ID."""
     try:
         res = requests.get(
             f"{WP_URL}/wp-json/wp/v2/tags",
@@ -103,23 +98,32 @@ def rewrite_article_seo(title, summary, site_url):
     - Longueur : 350 à 450 mots.
     - IMPORTANT : Dans le corps du texte (<p>), intègre obligatoirement un lien hypertexte contextuel vers le site d'actualité locale (<a href="{site_url}">Actu TV 09</a>) pour assurer le maillage interne.
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
-      "titre_seo": "Titre percutant de 50 caractères maximum",
-      "slug_url": "url-courte-de-l-article",
+      "titre_seo": "Titre percutant de 45 caractères maximum pour respecter SureRank",
+      "slug_url": "url-courte",
       "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville", "Sujet principal"],
       "contenu_html": "Corps de l'article en HTML avec sous-titre h2 et lien inclus",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
       "nom_categorie": "Catégorie courte et pertinente (ex: Faits divers, Politique, Économie, Culture, Sports, Environnement ou Vie locale)"
     """
     
-    response = client.chat.completions.create(
-        model="openai/gpt-4o-mini",
-        messages=[{"role": "user", "content": prompt}],
-        response_format={"type": "json_object"}
-    )
-    return json.loads(response.choices[0].message.content)
+    headers = {
+        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Content-Type": "application/json"
+    }
+    payload = {
+        "model": "openai/gpt-4o-mini",
+        "messages": [{"role": "user", "content": prompt}],
+        "response_format": {"type": "json_object"}
+    }
+    
+    response = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json=payload)
+    data = response.json()
+    content_str = data["choices"][0]["message"]["content"]
+    return json.loads(content_str)
 
 def upload_unsplash_image(keyword, alt_description):
     search_url = "https://api.unsplash.com/search/photos"
+    # Système de secours infaillible pour garantir une image à chaque publication
     keywords_to_try = [keyword, "pyrenees landscape", "french countryside"]
     
     photo = None
@@ -196,13 +200,12 @@ def run():
             if not clean_summary:
                 clean_summary = entry.title
 
-            print(f"    [Rédaction SEO multi-tags en cours] {entry.title}")
+            print(f"    [Rédaction SEO OpenRouter en cours] {entry.title}")
             try:
                 article = rewrite_article_seo(entry.title, clean_summary, WP_URL)
                 
                 cat_id = get_or_create_category(article.get("nom_categorie", "Actualité"))
                 
-                # Récupération et création de chaque étiquette (tag)
                 tag_ids = []
                 tags_list = article.get("mots_cles_seo", ["Ariège", "Actualité"])
                 if isinstance(tags_list, list):
@@ -221,7 +224,7 @@ def run():
                     "status": "publish",
                     "featured_media": media_id,
                     "categories": [cat_id],
-                    "tags": tag_ids  # Envoi direct des IDs de tags à WordPress
+                    "tags": tag_ids
                 }
 
                 res = requests.post(
@@ -233,7 +236,7 @@ def run():
 
                 if res.status_code == 201:
                     articles_created += 1
-                    print(f"    [SUCCÈS - TAGS AJOUTÉS] Article publié avec {len(tag_ids)} tags : {article['titre_seo']}")
+                    print(f"    [SUCCÈS - TOTALEMENT OPTIMISÉ] Article publié : {article['titre_seo']}")
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
