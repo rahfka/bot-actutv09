@@ -1,6 +1,8 @@
 import os
 import re
 import json
+import calendar
+import traceback
 from collections import defaultdict
 from urllib.parse import quote_plus
 
@@ -16,6 +18,9 @@ UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 
 # Maximum d'articles publiés par catégorie à chaque exécution
 MAX_ARTICLES_PER_CATEGORY = 3
+
+# Nombre d'entrées récentes examinées par flux RSS
+ENTRIES_PER_FEED = 5
 
 ALLOWED_CATEGORIES = ["Midi pyrénées", "Faits divers", "Société", "Monde", "Medias"]
 
@@ -67,7 +72,6 @@ def sort_entries_by_recency(entries):
         parsed = entry.get("published_parsed") or entry.get("updated_parsed")
         if parsed:
             try:
-                import calendar
                 return calendar.timegm(parsed)
             except Exception:
                 return 0
@@ -86,14 +90,17 @@ def normalize_category(category_name):
 
 
 def get_already_published_titles():
-    res = requests.get(
-        f"{WP_URL}/wp-json/wp/v2/posts?per_page=50&status=any",
-        auth=(WP_USER, WP_APP_PASS),
-        headers=HEADERS_WP,
-        timeout=15
-    )
-    if res.status_code == 200:
-        return [post["title"]["rendered"].lower() for post in res.json()]
+    try:
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/posts?per_page=50&status=any",
+            auth=(WP_USER, WP_APP_PASS),
+            headers=HEADERS_WP,
+            timeout=15
+        )
+        if res.status_code == 200:
+            return [post["title"]["rendered"].lower() for post in res.json()]
+    except Exception as e:
+        print(f"    [Erreur Récupération Titres] {e}")
     return []
 
 
@@ -126,8 +133,7 @@ def get_or_create_category(category_name):
             timeout=15
         )
         if res.status_code == 200:
-            cats = res.json()
-            for cat in cats:
+            for cat in res.json():
                 if cat["name"].lower() == category_name.lower():
                     return cat["id"]
 
@@ -155,8 +161,7 @@ def get_or_create_tag(tag_name):
             timeout=15
         )
         if res.status_code == 200:
-            tags = res.json()
-            for tag in tags:
+            for tag in res.json():
                 if tag["name"].lower() == tag_name.lower():
                     return tag["id"]
 
@@ -233,6 +238,16 @@ def append_block_before_schema(html_content, block_html):
     return html_content + block_html
 
 
+def parse_json_safely(raw_text):
+    """Extrait et parse un objet JSON même entouré de balises markdown."""
+    cleaned = (raw_text or "").strip()
+    if not cleaned:
+        raise ValueError("Réponse vide reçue (0 caractère)")
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.DOTALL).strip()
+    return json.loads(cleaned)
+
+
 def rewrite_article_seo(title, summary, site_url, recent_posts):
     linking_instructions = ""
     if recent_posts:
@@ -263,7 +278,7 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     - STRUCTURE & SECONDE IMAGE : Utilise au moins DEUX sous-titres <h2>. Place le marqueur textuel exact [IMAGE_2] juste après le premier sous-titre <h2> pour insérer une seconde illustration au milieu du texte.
     - ENCADRÉ PRATIQUE LOCAL : Insère un encadré stylisé sur le contexte pratique, la météo ou la circulation en Ariège sous cette forme exacte : <div style="background: #f4f6f8; border-left: 4px solid #0073aa; padding: 15px; margin: 20px 0; font-size: 18px;"><strong>Point pratique / Météo & Circulation en Ariège :</strong> [Détails pratiques liés au sujet]</div>.
     - TAILLE DE TEXTE : Tous les paragraphes du corps de texte doivent utiliser la balise <p style="font-size: 18px; line-height: 1.6;">.
-    - DONNÉES STRUCTURÉES (SCHEMA.ORG) : À la toute fin du HTML, ajoute un bloc de données structurées JSON-LD valide pour un article d'actualité de type NewsArticle : <script type="application/ld+json">{{"@context": "https://schema.org", "@type": "NewsArticle", "headline": "TITRE_ARTICLE", "description": "META_DESCRIPTION"}}</script>.
+    - DONNÉES STRUCTURÉES (SCHEMA.ORG) : À la toute fin du HTML, ajoute un bloc de données structurées JSON-LD valide pour un article d'actualité de type NewsArticle : <script type="application/ld+json">{{"@context": "[https://schema.org](https://schema.org)", "@type": "NewsArticle", "headline": "TITRE_ARTICLE", "description": "META_DESCRIPTION"}}</script>.
     - APPEL À L'ENGAGEMENT : Termine par une invitation aux Ariégeois à réagir.
     - LONGUEUR : 500 à 650 mots.
     
@@ -282,7 +297,9 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
 
     headers = {
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
+        "HTTP-Referer": WP_URL,
+        "X-Title": "Actu TV 09 Bot"
     }
     payload = {
         "model": "openai/gpt-4o-mini",
@@ -291,33 +308,45 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     }
 
     response = requests.post(
-        "https://openrouter.ai/api/v1/chat/completions",
+        "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)",
         headers=headers,
         json=payload,
         timeout=30
     )
-    response.raise_for_status()
-    data = response.json()
-    content_str = data["choices"][0]["message"]["content"]
-    return json.loads(content_str)
+
+    if response.status_code != 200:
+        raise RuntimeError(f"OpenRouter HTTP {response.status_code} : {response.text[:300]}")
+
+    data = parse_json_safely(response.text)
+    choices = data.get("choices")
+    if not choices:
+        raise RuntimeError(f"Réponse OpenRouter sans 'choices' : {str(data)[:300]}")
+
+    content_str = (choices[0].get("message", {}).get("content") or "").strip()
+    return parse_json_safely(content_str)
 
 
 def upload_unsplash_image(keyword, alt_description):
-    search_url = "https://api.unsplash.com/search/photos"
+    search_url = "[https://api.unsplash.com/search/photos](https://api.unsplash.com/search/photos)"
     keywords_to_try = [keyword, "pyrenees landscape", "french countryside"]
 
     photo = None
     for kw in keywords_to_try:
+        if not kw:
+            continue
         params = {
             "query": kw,
             "per_page": 1,
             "orientation": "landscape",
             "client_id": UNSPLASH_ACCESS_KEY
         }
-        res = requests.get(search_url, params=params, timeout=15).json()
-        if res.get("results"):
-            photo = res["results"][0]
-            break
+        try:
+            res = requests.get(search_url, params=params, timeout=15).json()
+            if res.get("results"):
+                photo = res["results"][0]
+                break
+        except Exception:
+            continue
 
     if not photo:
         return None, None
@@ -326,11 +355,14 @@ def upload_unsplash_image(keyword, alt_description):
     photographer = photo["user"]["name"]
     photographer_url = photo["user"]["links"]["html"]
 
-    requests.get(
-        photo["links"]["download_location"],
-        params={"client_id": UNSPLASH_ACCESS_KEY},
-        timeout=15
-    )
+    try:
+        requests.get(
+            photo["links"]["download_location"],
+            params={"client_id": UNSPLASH_ACCESS_KEY},
+            timeout=15
+        )
+    except Exception:
+        pass
 
     img_data = requests.get(img_url, timeout=20).content
     wp_media_headers = {
@@ -384,7 +416,7 @@ def run():
         sorted_entries = sort_entries_by_recency(feed.entries)
         print(f" -> {len(sorted_entries)} articles trouvés (triés du plus récent au plus ancien)")
 
-        for entry in sorted_entries[:5]:
+        for entry in sorted_entries[:ENTRIES_PER_FEED]:
             if all(published_per_category[cat] >= MAX_ARTICLES_PER_CATEGORY for cat in ALLOWED_CATEGORIES):
                 break
 
@@ -413,12 +445,14 @@ def run():
 
                 tag_ids = []
                 tags_list = article.get("mots_cles_seo", ["Ariège", "Actualité locale"])
-                if isinstance(tags_list, list):
-                    for t_name in tags_list:
-                        if t_name and isinstance(t_name, str):
-                            t_id = get_or_create_tag(t_name.strip())
-                            if t_id:
-                                tag_ids.append(t_id)
+                if not isinstance(tags_list, list):
+                    tags_list = ["Ariège", "Actualité locale"]
+
+                for t_name in tags_list:
+                    if t_name and isinstance(t_name, str):
+                        t_id = get_or_create_tag(t_name.strip())
+                        if t_id and t_id not in tag_ids:
+                            tag_ids.append(t_id)
 
                 content_html = article.get("contenu_html", "")
                 detected_locs = detect_locations(content_html + " " + clean_title)
@@ -428,18 +462,23 @@ def run():
                         tag_ids.append(loc_id)
 
                 # 1ère image (Mise en avant)
-                media_id, _ = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
+                media_id, _ = upload_unsplash_image(
+                    article.get("mot_cle_photo", "pyrenees mountains"),
+                    article.get("titre_seo", clean_title)
+                )
 
                 # 2ème image (Insérée au milieu du texte via [IMAGE_2])
                 _, image_url_2 = upload_unsplash_image(
                     article.get("mot_cle_photo_2", "pyrenees nature"),
-                    article["titre_seo"]
+                    article.get("titre_seo", clean_title)
                 )
+
+                titre_final = article.get("titre_seo") or clean_title
 
                 if image_url_2 and "[IMAGE_2]" in content_html:
                     img_tag_html = (
                         f'<figure style="margin: 25px 0;">'
-                        f'<img src="{image_url_2}" alt="{article["titre_seo"]}" style="width: 100%; border-radius: 8px;" />'
+                        f'<img src="{image_url_2}" alt="{titre_final}" style="width: 100%; border-radius: 8px;" />'
                         f'<figcaption style="font-size: 14px; text-align: center; color: #666; margin-top: 5px;">Illustration thématique - Actu TV 09</figcaption>'
                         f'</figure>'
                     )
@@ -448,10 +487,10 @@ def run():
                 local_hub_block = build_local_tags_block(content_html, WP_URL, category_name, tags_list)
                 content_html = append_block_before_schema(content_html, local_hub_block)
 
-                focus_keyword = tags_list[0] if tags_list and isinstance(tags_list, list) else "Ariège"
+                focus_keyword = tags_list[0] if tags_list else "Ariège"
 
                 post_data = {
-                    "title": article["titre_seo"],
+                    "title": titre_final,
                     "slug": article.get("slug_url", "actu-ariege"),
                     "excerpt": article.get("meta_description", ""),
                     "content": content_html,
@@ -478,17 +517,18 @@ def run():
                     created_post = res.json()
                     published_per_category[category_name] += 1
                     articles_created += 1
-                    existing_text += " " + article["titre_seo"].lower()
+                    existing_text += " " + titre_final.lower()
                     if "link" in created_post:
-                        recent_posts = [{"title": article["titre_seo"], "link": created_post["link"]}] + recent_posts[:4]
+                        recent_posts = [{"title": titre_final, "link": created_post["link"]}] + recent_posts[:4]
                     print(
                         f"    [SUCCÈS #{articles_created} | {category_name}: "
-                        f"{published_per_category[category_name]}/{MAX_ARTICLES_PER_CATEGORY}] {article['titre_seo']}"
+                        f"{published_per_category[category_name]}/{MAX_ARTICLES_PER_CATEGORY}] {titre_final}"
                     )
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
-                print(f"    [ERREUR TRAITEMENT] : {e}")
+                print(f"    [ERREUR TRAITEMENT] ({type(e).__name__}) : {e}")
+                traceback.print_exc()
 
     print(
         f"Cycle terminé : {articles_created} article(s) publié(s) | "
