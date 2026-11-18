@@ -27,10 +27,6 @@ RSS_SOURCES = [
     "https://actu.fr/occitanie/ariege/rss.xml"
 ]
 
-]
-
-]
-
 def get_already_published_titles():
     res = requests.get(
         f"{WP_URL}/wp-json/wp/v2/posts?per_page=50&status=any",
