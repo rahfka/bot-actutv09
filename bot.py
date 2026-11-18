@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import feedparser
 import requests
 from bs4 import BeautifulSoup
@@ -17,8 +18,8 @@ HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb
 
 RSS_SOURCES = [
     "https://news.google.com/rss/search?q=Ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://france3-regions.franceinfo.fr/occitanie/ariege/rss.xml",
-    "https://actu.fr/occitanie/ariege_09/rss.xml"
+    "https://france3-regions.franceinfo.fr/occitanie/ariege/flux.xml",
+    "https://actu.fr/occitanie/ariege_09/feed/"
 ]
 
 def get_already_published_titles():
@@ -48,12 +49,20 @@ def rewrite_article_seo(title, summary):
       "contenu_html": "Corps de l'article en HTML",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash (ex: pyrenees mountains, french village)"
     """
-    response = client.models.generate_content(
-        model="gemini-3.8-flash",
-        contents=prompt,
-        config={"response_mime_type": "application/json"}
-    )
-    return json.loads(response.text)
+    
+    # Tentatives multiples en cas de forte affluence sur Gemini (Erreur 503)
+    for attempt in range(3):
+        try:
+            response = client.models.generate_content(
+                model="gemini-3.8-flash",
+                contents=prompt,
+                config={"response_mime_type": "application/json"}
+            )
+            return json.loads(response.text)
+        except Exception as e:
+            print(f"    [Alerte Gemini 503] Tentative {attempt+1} échouée, nouvelle tentative dans 5s...")
+            time.sleep(5)
+    raise Exception("Gemini reste indisponible après 3 tentatives.")
 
 def upload_unsplash_image(keyword, alt_description):
     search_url = "https://api.unsplash.com/search/photos"
@@ -116,7 +125,6 @@ def run():
         print(f" -> {len(feed.entries)} articles trouvés")
 
         for entry in feed.entries[:2]:
-            # Filtre anti-doublon intelligent : ignore uniquement les petits mots (< 5 lettres)
             significant_words = [w for w in entry.title.lower().split() if len(w) >= 5 and w != "ariège"]
             if significant_words and all(w in existing_text for w in significant_words[:3]):
                 print(f"    [Ignoré - déjà publié] {entry.title}")
