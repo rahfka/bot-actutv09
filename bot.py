@@ -464,4 +464,63 @@ def run():
                     if loc_id and loc_id not in tag_ids:
                         tag_ids.append(loc_id)
 
-                media_id, _ = upload_unsplash_image
+                media_id, _ = upload_unsplash_image(article.get("mot_cle_photo", "pyrenees landscape"), article.get("titre_seo", clean_title))
+                _, image_url_2 = upload_unsplash_image(article.get("mot_cle_photo_2", "pyrenees nature"), article.get("titre_seo", clean_title))
+
+                titre_final = article.get("titre_seo") or clean_title
+
+                if image_url_2 and "[IMAGE_2]" in content_html:
+                    img_tag_html = f'<figure style="margin: 25px 0;"><img src="{image_url_2}" alt="{titre_final}" style="width: 100%; border-radius: 8px;" /><figcaption style="font-size: 14px; text-align: center; color: #666; margin-top: 5px;">Illustration thématique - Actu TV 09</figcaption></figure>'
+                    content_html = content_html.replace("[IMAGE_2]", img_tag_html)
+
+                local_hub_block = build_local_tags_block(content_html, WP_URL, category_name, tags_list)
+                content_html = append_block_before_schema(content_html, local_hub_block)
+
+                focus_keyword = tags_list[0] if tags_list else "Ariège"
+
+                post_data = {
+                    "title": titre_final,
+                    "slug": article.get("slug_url", "actu-ariege"),
+                    "excerpt": article.get("meta_description", ""),
+                    "content": content_html,
+                    "status": "publish",
+                    "featured_media": media_id,
+                    "categories": [cat_id],
+                    "tags": tag_ids,
+                    "meta": {
+                        "_surerank_keyword": focus_keyword,
+                        "surerank_keyword": focus_keyword,
+                        "focus_keyword": focus_keyword
+                    }
+                }
+
+                res = requests.post(
+                    f"{WP_URL}/wp-json/wp/v2/posts",
+                    json=post_data,
+                    auth=(WP_USER, WP_APP_PASS),
+                    headers=HEADERS_WP,
+                    timeout=20
+                )
+
+                if res.status_code == 201:
+                    created_post = res.json()
+                    published_per_category[category_name] += 1
+                    articles_created += 1
+                    existing_text += " " + titre_final.lower()
+                    if "link" in created_post:
+                        recent_posts = [{"title": titre_final, "link": created_post["link"]}] + recent_posts[:4]
+                    print(f"    [SUCCÈS #{articles_created} | {category_name}] {titre_final}")
+                    
+                    time.sleep(5)
+                    break
+                else:
+                    print(f"    [ERREUR WP {res.status_code}] : {res.text}")
+            except Exception as e:
+                print(f"    [ERREUR TRAITEMENT] : {e}")
+                traceback.print_exc()
+
+    print(f"Cycle terminé : {articles_created} article(s) publié(s).")
+
+
+if __name__ == "__main__":
+    run()
