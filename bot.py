@@ -19,7 +19,6 @@ client = OpenAI(
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
-# Multiples sources ciblées pour couvrir toute l'Ariège
 RSS_SOURCES = [
     "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
@@ -34,13 +33,11 @@ def get_already_published_titles():
         auth=(WP_USER, WP_APP_PASS),
         headers=HEADERS_WP
     )
-    print(f"Connexion WordPress : {res.status_code}")
     if res.status_code == 200:
         return [post["title"]["rendered"].lower() for post in res.json()]
     return []
 
 def get_or_create_category(category_name):
-    """Vérifie si la catégorie existe sur WordPress, sinon la crée."""
     try:
         res = requests.get(
             f"{WP_URL}/wp-json/wp/v2/categories",
@@ -67,7 +64,7 @@ def get_or_create_category(category_name):
     return 1
 
 def get_or_create_tag(tag_name):
-    """Vérifie si l'étiquette existe sur WordPress, sinon la crée."""
+    """Vérifie si l'étiquette existe sur WordPress, sinon la crée et retourne son ID."""
     try:
         res = requests.get(
             f"{WP_URL}/wp-json/wp/v2/tags",
@@ -104,11 +101,11 @@ def rewrite_article_seo(title, summary, site_url):
     - Ton journalistique local neutre et fluide.
     - HTML propre : utilise obligatoirement au moins un sous-titre <h2> au milieu du texte, ainsi que des paragraphes <p> (sans <h1>, sans style CSS fixe).
     - Longueur : 350 à 450 mots.
-    - IMPORTANT : Dans le corps du texte (<p>), intègre obligatoirement un lien hypertexte contextuel vers le site d'actualité locale (par exemple en faisant référence aux autres actualités du département sur <a href="{site_url}">Actu TV 09</a>) pour assurer le maillage interne.
+    - IMPORTANT : Dans le corps du texte (<p>), intègre obligatoirement un lien hypertexte contextuel vers le site d'actualité locale (<a href="{site_url}">Actu TV 09</a>) pour assurer le maillage interne.
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
       "titre_seo": "Titre percutant de 50 caractères maximum",
       "slug_url": "url-courte-de-l-article",
-      "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville ou du sujet"],
+      "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville", "Sujet principal"],
       "contenu_html": "Corps de l'article en HTML avec sous-titre h2 et lien inclus",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
       "nom_categorie": "Catégorie courte et pertinente (ex: Faits divers, Politique, Économie, Culture, Sports, Environnement ou Vie locale)"
@@ -123,7 +120,6 @@ def rewrite_article_seo(title, summary, site_url):
 
 def upload_unsplash_image(keyword, alt_description):
     search_url = "https://api.unsplash.com/search/photos"
-    # Système de mots-clés de secours pour garantir une image à chaque fois
     keywords_to_try = [keyword, "pyrenees landscape", "french countryside"]
     
     photo = None
@@ -190,7 +186,6 @@ def run():
         print(f" -> {len(feed.entries)} articles trouvés")
 
         for entry in feed.entries[:2]:
-            # Filtrage anti-doublon intelligent
             significant_words = [w for w in entry.title.lower().split() if len(w) >= 5 and w != "ariège"]
             if significant_words and all(w in existing_text for w in significant_words[:3]):
                 print(f"    [Ignoré - déjà publié] {entry.title}")
@@ -201,22 +196,22 @@ def run():
             if not clean_summary:
                 clean_summary = entry.title
 
-            print(f"    [Rédaction SEO complète en cours] {entry.title}")
+            print(f"    [Rédaction SEO multi-tags en cours] {entry.title}")
             try:
                 article = rewrite_article_seo(entry.title, clean_summary, WP_URL)
                 
-                # Catégorisation dynamique
                 cat_id = get_or_create_category(article.get("nom_categorie", "Actualité"))
                 
-                # Mots-clés multiples (tags)
+                # Récupération et création de chaque étiquette (tag)
                 tag_ids = []
                 tags_list = article.get("mots_cles_seo", ["Ariège", "Actualité"])
-                for t_name in tags_list:
-                    t_id = get_or_create_tag(t_name)
-                    if t_id:
-                        tag_ids.append(t_id)
+                if isinstance(tags_list, list):
+                    for t_name in tags_list:
+                        if t_name and isinstance(t_name, str):
+                            t_id = get_or_create_tag(t_name.strip())
+                            if t_id:
+                                tag_ids.append(t_id)
 
-                # Image Unsplash garantie avec secours
                 media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
 
                 post_data = {
@@ -226,7 +221,7 @@ def run():
                     "status": "publish",
                     "featured_media": media_id,
                     "categories": [cat_id],
-                    "tags": tag_ids
+                    "tags": tag_ids  # Envoi direct des IDs de tags à WordPress
                 }
 
                 res = requests.post(
@@ -238,7 +233,7 @@ def run():
 
                 if res.status_code == 201:
                     articles_created += 1
-                    print(f"    [SUCCÈS - 100% SEO] Article publié avec {len(tag_ids)} tags : {article['titre_seo']}")
+                    print(f"    [SUCCÈS - TAGS AJOUTÉS] Article publié avec {len(tag_ids)} tags : {article['titre_seo']}")
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
