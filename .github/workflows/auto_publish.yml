@@ -1,8 +1,6 @@
 name: Publication Auto Actutv09
 
 on:
-  schedule:
-    - cron: '0 8,14,20 * * *'
   workflow_dispatch: 
 
 jobs:
@@ -11,8 +9,6 @@ jobs:
     steps:
       - name: Recuperation du code
         uses: actions/checkout@v4
-        with:
-          ref: main
 
       - name: Installation de Python
         uses: actions/setup-python@v5
