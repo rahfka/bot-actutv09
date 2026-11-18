@@ -6,7 +6,6 @@ from bs4 import BeautifulSoup
 from google import genai
 
 # Variables récupérées depuis les GitHub Secrets
-# Variables récupérées depuis les GitHub Secrets (NE PAS MODIFIER CES LIGNES)
 WP_URL = os.environ["WP_URL"].rstrip("/")
 WP_USER = os.environ["WP_USER"]
 WP_APP_PASS = os.environ["WP_APP_PASS"]
