@@ -99,7 +99,7 @@ def rewrite_article_seo(title, summary, site_url):
     Contraintes SEO strictes :
     - Ton journalistique local neutre et fluide.
     - HTML propre : utilise obligatoirement au moins un sous-titre <h2> au milieu du texte, ainsi que des paragraphes <p> (sans <h1>, sans style CSS fixe).
-    - Longueur : 350 à 450 mots.
+    - Longueur : 500 à 900 mots.
     - IMPORTANT : Dans le corps du texte (<p>), intègre obligatoirement un lien hypertexte contextuel vers le site d'actualité locale (<a href="{site_url}">Actu TV 09</a>) pour assurer le maillage interne.
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
       "titre_seo": "Titre percutant de 45 caractères maximum pour respecter SureRank",
