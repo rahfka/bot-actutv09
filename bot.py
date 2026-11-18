@@ -19,13 +19,11 @@ client = OpenAI(
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
-# Multiples sources ciblées via Google Actualités pour couvrir tout le département et tous les médias
 RSS_SOURCES = [
-    "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
-    "https://news.google.com/rss/search?q=Lavelanet+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
+    "https://news.google.com/rss/search?q=Ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Foix+ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Pamiers+ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Saint-Girons+ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr"
 ]
 
 def get_already_published_titles():
@@ -40,7 +38,6 @@ def get_already_published_titles():
     return []
 
 def get_or_create_category(category_name):
-    """Vérifie si la catégorie existe sur WordPress, sinon la crée."""
     res = requests.get(
         f"{WP_URL}/wp-json/wp/v2/categories",
         params={"search": category_name},
@@ -60,23 +57,25 @@ def get_or_create_category(category_name):
         headers=HEADERS_WP
     )
     if create_res.status_code == 201:
-        return create_res.json()["id"]
+        create_res.json()["id"]
     return None
 
-def rewrite_article_seo(title, summary):
+def rewrite_article_seo(title, summary, site_url):
     prompt = f"""
     Tu es journaliste local en Ariège (09). À partir de cette information :
     Titre : {title}
     Résumé : {summary}
 
     Rédige un article d'actualité original, factuel, sans aucun plagiat.
-    Contraintes :
+    Contraintes SEO strictes :
     - Ton journalistique local neutre et fluide.
     - HTML propre uniquement avec <p>, <h2> et <ul><li> (sans <h1>, sans style CSS fixe).
     - Longueur : 350 à 450 mots.
+    - IMPORTANT : Dans le corps du texte (<p>), intègre obligatoirement un lien hypertexte contextuel vers le site d'actualité locale (par exemple en faisant référence aux autres actualités du département sur <a href="{site_url}">Actu TV 09</a>) pour assurer le maillage interne.
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
-      "titre_seo": "Titre accrocheur de 60 caractères max",
-      "contenu_html": "Corps de l'article en HTML",
+      "titre_seo": "Titre percutant de 50 caractères maximum",
+      "slug_url": "url-courte-de-l-article-en-cinq-mots-max",
+      "contenu_html": "Corps de l'article en HTML avec le lien inclus",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
       "nom_categorie": "Catégorie courte et pertinente (ex: Faits divers, Politique, Économie, Culture, Sports, Environnement ou Vie locale)"
     """
@@ -150,46 +149,4 @@ def run():
 
         for entry in feed.entries[:2]:
             significant_words = [w for w in entry.title.lower().split() if len(w) >= 5 and w != "ariège"]
-            if significant_words and all(w in existing_text for w in significant_words[:3]):
-                print(f"    [Ignoré - déjà publié] {entry.title}")
-                continue
-
-            summary_raw = entry.get("summary", entry.get("description", entry.title))
-            clean_summary = BeautifulSoup(summary_raw, "html.parser").get_text().strip()
-            if not clean_summary:
-                clean_summary = entry.title
-
-            print(f"    [Rédaction en cours via OpenRouter] {entry.title}")
-            try:
-                article = rewrite_article_seo(entry.title, clean_summary)
-                cat_id = get_or_create_category(article.get("nom_categorie", "Actualité"))
-                media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
-
-                post_data = {
-                    "title": article["titre_seo"],
-                    "content": article["contenu_html"],
-                    "status": "publish",
-                    "featured_media": media_id,
-                    "categories": [cat_id] if cat_id else []
-                }
-
-                res = requests.post(
-                    f"{WP_URL}/wp-json/wp/v2/posts",
-                    json=post_data,
-                    auth=(WP_USER, WP_APP_PASS),
-                    headers=HEADERS_WP
-                )
-
-                if res.status_code == 201:
-                    articles_created += 1
-                    print(f"    [SUCCÈS - PUBLIÉ] Article publié dans '{article.get('nom_categorie')}' : {article['titre_seo']}")
-                else:
-                    print(f"    [ERREUR WP {res.status_code}] : {res.text}")
-            except Exception as e:
-                print(f"    [ERREUR TRAITEMENT] : {e}")
-
-            if articles_created >= 3:  # On autorise un peu plus de publications par execution si besoin
-                return
-
-if __name__ == "__main__":
-    run()
+            if significant_words and all(w in existing_text for w in significant
