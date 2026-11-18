@@ -283,7 +283,7 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     }
 
     response = requests.post(
-        "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)",
+        "https://openrouter.ai/api/v1/chat/completions",
         headers=headers,
         json=payload,
         timeout=30
