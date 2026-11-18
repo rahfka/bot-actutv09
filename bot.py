@@ -11,7 +11,6 @@ WP_APP_PASS = os.environ["WP_APP_PASS"]
 OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"]
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 
-# Configuration d'OpenAI pointant vers l'API d'OpenRouter
 client = OpenAI(
     base_url="https://openrouter.ai/api/v1",
     api_key=OPENROUTER_API_KEY,
@@ -20,8 +19,12 @@ client = OpenAI(
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
+# Multiples sources ciblées via Google Actualités pour couvrir tout le département et tous les médias
 RSS_SOURCES = [
-    "https://news.google.com/rss/search?q=Ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr"
+    "https://news.google.com/rss/search?q=Ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Foix+ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Pamiers+ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Saint-Girons+ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr"
 ]
 
 def get_already_published_titles():
@@ -158,16 +161,13 @@ def run():
             print(f"    [Rédaction en cours via OpenRouter] {entry.title}")
             try:
                 article = rewrite_article_seo(entry.title, clean_summary)
-                
-                # Récupération ou création automatique de la catégorie sur WordPress
                 cat_id = get_or_create_category(article.get("nom_categorie", "Actualité"))
-                
                 media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
 
                 post_data = {
                     "title": article["titre_seo"],
                     "content": article["contenu_html"],
-                    "status": "publish",  # Publication automatique directe
+                    "status": "publish",
                     "featured_media": media_id,
                     "categories": [cat_id] if cat_id else []
                 }
@@ -187,7 +187,7 @@ def run():
             except Exception as e:
                 print(f"    [ERREUR TRAITEMENT] : {e}")
 
-            if articles_created >= 2:
+            if articles_created >= 3:  # On autorise un peu plus de publications par execution si besoin
                 return
 
 if __name__ == "__main__":
