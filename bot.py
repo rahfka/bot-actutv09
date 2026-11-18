@@ -129,27 +129,31 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     """
 
     prompt = f"""
-    Tu es journaliste local en Ariège (09) pour le média Actu TV 09. À partir de cette information :
+    Tu es un journaliste d'investigation et d'actualité locale chevronné en Ariège (09) pour le média Actu TV 09. 
+    À partir de cette information de base :
     Titre : {title}
     Résumé : {summary}
 
-    Rédige un article d'actualité original, factuel, sans aucun plagiat.
-    Contraintes SEO et de mise en forme strictes :
+    Rédige un article d'actualité extrêmement détaillé, fouillé, rigoureux et original, sans aucun plagiat.
+    
+    Règles de précision et de profondeur journalistique :
     - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent (pas de mention de La Dépêche, Actu.fr, Gazette, etc.).
-    - Ton journalistique local neutre et fluide.
-    - CHAPÔ (INTRODUCTION) : Commence obligatoirement l'article par un paragraphe de chapô en GRAS et en taille 18px (<p style="font-size: 18px; line-height: 1.6;"><strong>Résumé percutant de l'information en une ou deux phrases.</strong></p>).
-    - POINTS CLÉS ("L'ESSENTIEL") : Juste après le chapô, insère obligatoirement une courte liste à puces de 3 points clés résumant l'essentiel pour les lecteurs pressés, formatée exactement ainsi : <ul style="font-size: 18px; line-height: 1.6;"><li>Point 1</li><li>Point 2</li><li>Point 3</li></ul>.
-    - TAILLE DE TEXTE : Tous les autres paragraphes du corps de texte doivent obligatoirement utiliser la balise <p style="font-size: 18px; line-height: 1.6;">.
-    - SOUS-TITRE : Utilise obligatoirement au moins un sous-titre <h2> au milieu du texte (sans <h1>).
-    - APPEL À L'ENGAGEMENT : Termine le dernier paragraphe par une courte invitation naturelle aux habitants à réagir ou partager l'information.
-    - Longueur totale : 350 à 450 mots.
+    - RICHESSE D'INFORMATION : Fournis un maximum de précisions contextuelles. Intègre des détails géographiques précis (communes, vallées, axes routiers concernés), les enjeux socio-économiques, les réactions des acteurs locaux (élus, associations, habitants ou services de l'État), et les aspects pratiques ou historiques en lien avec le sujet.
+    - CHAPÔ (INTRODUCTION) : Commence obligatoirement l'article par un paragraphe de chapô en GRAS et en taille 18px (<p style="font-size: 18px; line-height: 1.6;"><strong>Résumé percutant et détaillé de l'événement.</strong></p>).
+    - POINTS CLÉS ("L'ESSENTIEL") : Juste après le chapô, insère obligatoirement une liste à puces de 4 points précis résumant les faits majeurs : <ul style="font-size: 18px; line-height: 1.6;"><li>Point 1</li><li>Point 2</li><li>Point 3</li><li>Point 4</li></ul>.
+    - STRUCTURE : Utilise au moins DEUX sous-titres <h2> pertinents au fil du texte pour structurer les différentes dimensions de l'information (par exemple : un sur le contexte/les faits, et un sur les enjeux/conséquences).
+    - TAILLE DE TEXTE : Tous les paragraphes du corps de texte doivent obligatoirement utiliser la balise <p style="font-size: 18px; line-height: 1.6;">.
+    - APPEL À L'ENGAGEMENT : Termine par une invitation aux Ariégeois à réagir.
+    - LONGUEUR : Vise un article dense et complet de **500 à 650 mots**.
+    
     {linking_instructions}
+    
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
       "titre_seo": "Titre percutant de 45 caractères maximum pour respecter SureRank",
       "slug_url": "url-courte",
       "meta_description": "Extrait SEO accrocheur de 145 à 155 caractères maximum résumant l'article pour Google",
       "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville", "Sujet principal"],
-      "contenu_html": "Corps complet de l'article en HTML respectant toutes les balises demandées (chapô, liste ul, paragraphes 18px, sous-titre h2, blockquote italique)",
+      "contenu_html": "Corps complet et détaillé de l'article en HTML respectant toutes les consignes (chapô, liste ul à 4 points, plusieurs h2, paragraphes 18px, blockquote italique)",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
       "nom_categorie": "Choisis obligatoirement parmi cette liste exacte : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
@@ -251,7 +255,7 @@ def run():
             if not clean_summary:
                 clean_summary = clean_title
 
-            print(f"    [Rédaction SEO Complète] {clean_title}")
+            print(f"    [Rédaction Approfondie] {clean_title}")
             try:
                 article = rewrite_article_seo(clean_title, clean_summary, WP_URL, recent_posts)
                 
@@ -295,7 +299,7 @@ def run():
 
                 if res.status_code == 201:
                     articles_created += 1
-                    print(f"    [SUCCÈS - PUBLICATION COMPLÈTE] Article publié : {article['titre_seo']}")
+                    print(f"    [SUCCÈS - ARTICLE APPROFONDI] Article publié : {article['titre_seo']}")
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
