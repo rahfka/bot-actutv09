@@ -48,18 +48,24 @@ def rewrite_article_seo(title, summary):
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash (ex: pyrenees mountains, french village)"
     """
     
-    for attempt in range(3):
-        try:
-            response = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=prompt,
-                config={"response_mime_type": "application/json"}
-            )
-            return json.loads(response.text)
-        except Exception as e:
-            print(f"    [Alerte Gemini] Tentative {attempt+1} échouée, nouvelle tentative dans 5s...")
-            time.sleep(5)
-    raise Exception("Gemini reste indisponible après 3 tentatives.")
+    # On teste plusieurs modèles de secours si l'un est saturé
+    models_to_try = ["gemini-1.5-flash", "gemini-2.5-flash"]
+    
+    for model_name in models_to_try:
+        for attempt in range(2):
+            try:
+                print(f"    [IA] Tentative avec {model_name} (essai {attempt+1})...")
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config={"response_mime_type": "application/json"}
+                )
+                return json.loads(response.text)
+            except Exception as e:
+                print(f"    [Alerte {model_name}] Échec : {e}. Nouvelle tentative dans 5s...")
+                time.sleep(5)
+                
+    raise Exception("Tous les modèles Gemini sont saturés pour le moment.")
 
 def upload_unsplash_image(keyword, alt_description):
     search_url = "https://api.unsplash.com/search/photos"
