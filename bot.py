@@ -10,11 +10,13 @@ import feedparser
 import requests
 from bs4 import BeautifulSoup
 
-WP_URL = os.environ["WP_URL"].rstrip("/")
-WP_USER = os.environ["WP_USER"]
-WP_APP_PASS = os.environ["WP_APP_PASS"]
-OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"]
-UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
+WP_URL = os.environ["WP_URL"].strip().strip("[]").rstrip("/")
+WP_USER = os.environ["WP_USER"].strip()
+WP_APP_PASS = os.environ["WP_APP_PASS"].strip()
+OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"].strip()
+UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"].strip()
+
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 # Maximum d'articles publiés par catégorie à chaque exécution
 MAX_ARTICLES_PER_CATEGORY = 3
@@ -308,7 +310,7 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     }
 
     response = requests.post(
-        "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)",
+        OPENROUTER_URL,
         headers=headers,
         json=payload,
         timeout=30
