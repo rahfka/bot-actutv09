@@ -271,7 +271,6 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
       "nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
 
-    # Appel direct à l'API officielle de Google Gemini
     gemini_url = f"[https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=){GEMINI_API_KEY}"
     
     payload = {
@@ -364,7 +363,6 @@ def run():
     articles_created = 0
 
     for rss_url in RSS_SOURCES:
-        # Arrêt immédiat des boucles dès que les quotas sont atteints pour économiser l'API
         if all(published_per_category[cat] >= MAX_ARTICLES_PER_CATEGORY for cat in ALLOWED_CATEGORIES):
             print("    [Info] Quotas atteints pour toutes les catégories. Arrêt anticipé.")
             break
@@ -464,7 +462,6 @@ def run():
                         recent_posts = [{"title": titre_final, "link": created_post["link"]}] + recent_posts[:4]
                     print(f"    [SUCCÈS #{articles_created} | {category_name}] {titre_final}")
                     
-                    # Petite pause de sécurité entre chaque article
                     time.sleep(5)
                     break
                 else:
