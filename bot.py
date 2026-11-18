@@ -12,14 +12,19 @@ WP_APP_PASS = os.environ["WP_APP_PASS"]
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 
-
 client = genai.Client(api_key=GEMINI_API_KEY)
-RSS_URL = "https://news.google.com/rss/search?q=Ari%C3%A8ge+when:12h&hl=fr&gl=FR&ceid=FR:fr"
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
+
+# Liste des flux RSS locaux surveillés en Ariège
+RSS_SOURCES = [
+    "https://news.google.com/rss/search?q=Ari%C3%A8ge+when:12h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://france3-regions.franceinfo.fr/occitanie/ariege/rss.xml",
+    "https://actu.fr/occitanie/ariege_09/rss.xml"
+]
 
 def get_already_published_titles():
     res = requests.get(
-        f"{WP_URL}/wp-json/wp/v2/posts?per_page=30&status=any",
+        f"{WP_URL}/wp-json/wp/v2/posts?per_page=50&status=any",
         auth=(WP_USER, WP_APP_PASS),
         headers=HEADERS_WP
     )
@@ -51,7 +56,6 @@ def rewrite_article_seo(title, summary):
     return json.loads(response.text)
 
 def upload_unsplash_image(keyword, alt_description):
-    """Recherche une photo sur Unsplash, déclenche le tracking et l'envoie sur WordPress."""
     search_url = "https://api.unsplash.com/search/photos"
     params = {
         "query": keyword,
@@ -64,14 +68,12 @@ def upload_unsplash_image(keyword, alt_description):
         return None
 
     photo = res["results"][0]
-    img_url = photo["urls"]["regular"]  # Format idéal (1080px de large, léger et net sur mobile/PC)
+    img_url = photo["urls"]["regular"]
     photographer = photo["user"]["name"]
     photographer_url = photo["user"]["links"]["html"]
 
-    # 1. Déclenchement obligatoire du compteur de téléchargement Unsplash
     requests.get(photo["links"]["download_location"], params={"client_id": UNSPLASH_ACCESS_KEY})
 
-    # 2. Téléchargement de l'image et envoi vers WordPress
     img_data = requests.get(img_url).content
     wp_media_headers = {
         **HEADERS_WP,
@@ -87,7 +89,6 @@ def upload_unsplash_image(keyword, alt_description):
 
     if media_res.status_code == 201:
         media_id = media_res.json()["id"]
-        # 3. Ajout du texte alternatif SEO et du crédit photo dans la légende
         caption = f'Photo : <a href="{photographer_url}?utm_source=ariege_actu&utm_medium=referral" target="_blank" rel="noopener">{photographer}</a> / Unsplash'
         requests.post(
             f"{WP_URL}/wp-json/wp/v2/media/{media_id}",
@@ -99,31 +100,45 @@ def upload_unsplash_image(keyword, alt_description):
     return None
 
 def run():
-    feed = feedparser.parse(RSS_URL)
     existing_titles = get_already_published_titles()
+    articles_created = 0
 
-    for entry in feed.entries[:3]:
-        if any(word in " ".join(existing_titles) for word in entry.title.lower().split()[:4]):
-            continue
+    # Parcourt chaque source RSS
+    for rss_url in RSS_SOURCES:
+        feed = feedparser.parse(rss_url)
+        for entry in feed.entries[:2]: # Prend les 2 plus récents de chaque source
+            if any(word in " ".join(existing_titles) for word in entry.title.lower().split()[:4]):
+                continue
 
-        clean_summary = BeautifulSoup(entry.summary, "html.parser").get_text()
-        article = rewrite_article_seo(entry.title, clean_summary)
-        media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
+            summary_raw = entry.get("summary", entry.get("description", ""))
+            clean_summary = BeautifulSoup(summary_raw, "html.parser").get_text()
+            
+            if len(clean_summary) < 20:
+                continue # Ignore si le résumé est trop vide
 
-        post_data = {
-            "title": article["titre_seo"],
-            "content": article["contenu_html"],
-            "status": "draft",  # Gardez "draft" au début, passez à "publish" ensuite
-            "featured_media": media_id
-        }
+            article = rewrite_article_seo(entry.title, clean_summary)
+            media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
 
-        res = requests.post(
-            f"{WP_URL}/wp-json/wp/v2/posts",
-            json=post_data,
-            auth=(WP_USER, WP_APP_PASS),
-            headers=HEADERS_WP
-        )
-        print(f"Statut {res.status_code} : {article['titre_seo']}")
+            post_data = {
+                "title": article["titre_seo"],
+                "content": article["contenu_html"],
+                "status": "draft",
+                "featured_media": media_id
+            }
+
+            res = requests.post(
+                f"{WP_URL}/wp-json/wp/v2/posts",
+                json=post_data,
+                auth=(WP_USER, WP_APP_PASS),
+                headers=HEADERS_WP
+            )
+            
+            if res.status_code == 201:
+                articles_created += 1
+                print(f"Brouillon créé : {article['titre_seo']}")
+                
+            if articles_created >= 3:
+                return # Limite à 3 articles par heure max pour ne pas saturer le site
 
 if __name__ == "__main__":
     run()
