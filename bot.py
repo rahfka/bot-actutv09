@@ -6,11 +6,13 @@ from bs4 import BeautifulSoup
 from google import genai
 
 # Variables récupérées depuis les GitHub Secrets
-WP_URL = os.environ["https://www.actutv09.fr"].rstrip("/")
-WP_USER = os.environ["actutv09"]
-WP_APP_PASS = os.environ["Uo0p EfFH f1Sw 3ep4 RUUP Jhp5"]
-GEMINI_API_KEY = os.environ["AQ.Ab8RN6KaiG8FJbWeapMHnLlDZdNSSPMu21qeEJKWZ8jh_XiXOQ"]
-UNSPLASH_ACCESS_KEY = os.environ["EXslQ9VNCTS6ltfj3ImMJ_-lbWs2lJKxUELvs7RiutA"]
+# Variables récupérées depuis les GitHub Secrets (NE PAS MODIFIER CES LIGNES)
+WP_URL = os.environ["WP_URL"].rstrip("/")
+WP_USER = os.environ["WP_USER"]
+WP_APP_PASS = os.environ["WP_APP_PASS"]
+GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
+UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
+
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 RSS_URL = "https://news.google.com/rss/search?q=Ari%C3%A8ge+when:12h&hl=fr&gl=FR&ceid=FR:fr"
