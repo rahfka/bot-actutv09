@@ -3,6 +3,7 @@ import json
 import feedparser
 import requests
 from bs4 import BeautifulSoup
+from datetime import datetime
 
 WP_URL = os.environ["WP_URL"].rstrip("/")
 WP_USER = os.environ["WP_USER"]
@@ -136,15 +137,17 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
 
     Rédige un article d'actualité extrêmement détaillé, fouillé, rigoureux et original, sans aucun plagiat.
     
-    Règles de précision et de profondeur journalistique :
+    Règles de précision, de mise en forme et SEO avancées :
     - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent (pas de mention de La Dépêche, Actu.fr, Gazette, etc.).
-    - RICHESSE D'INFORMATION : Fournis un maximum de précisions contextuelles. Intègre des détails géographiques précis (communes, vallées, axes routiers concernés), les enjeux socio-économiques, les réactions des acteurs locaux (élus, associations, habitants ou services de l'État), et les aspects pratiques ou historiques en lien avec le sujet.
-    - CHAPÔ (INTRODUCTION) : Commence obligatoirement l'article par un paragraphe de chapô en GRAS et en taille 18px (<p style="font-size: 18px; line-height: 1.6;"><strong>Résumé percutant et détaillé de l'événement.</strong></p>).
-    - POINTS CLÉS ("L'ESSENTIEL") : Juste après le chapô, insère obligatoirement une liste à puces de 4 points précis résumant les faits majeurs : <ul style="font-size: 18px; line-height: 1.6;"><li>Point 1</li><li>Point 2</li><li>Point 3</li><li>Point 4</li></ul>.
-    - STRUCTURE : Utilise au moins DEUX sous-titres <h2> pertinents au fil du texte pour structurer les différentes dimensions de l'information (par exemple : un sur le contexte/les faits, et un sur les enjeux/conséquences).
-    - TAILLE DE TEXTE : Tous les paragraphes du corps de texte doivent obligatoirement utiliser la balise <p style="font-size: 18px; line-height: 1.6;">.
+    - RICHESSE D'INFORMATION : Fournis des précisions géographiques, contextuelles et pratiques (vallées, routes, communes, impacts locaux).
+    - CHAPÔ (INTRODUCTION) : Commence obligatoirement par un paragraphe de chapô en GRAS et en taille 18px (<p style="font-size: 18px; line-height: 1.6;"><strong>Résumé percutant et détaillé de l'événement.</strong></p>).
+    - POINTS CLÉS ("L'ESSENTIEL") : Juste après le chapô, insère une liste à puces de 4 points précis : <ul style="font-size: 18px; line-height: 1.6;"><li>Point 1</li><li>Point 2</li><li>Point 3</li><li>Point 4</li></ul>.
+    - STRUCTURE & SECONDE IMAGE : Utilise au moins DEUX sous-titres <h2>. Place le marqueur textuel exact [IMAGE_2] juste après le premier sous-titre <h2> pour insérer une seconde illustration au milieu du texte.
+    - ENCADRÉ PRATIQUE LOCAL : Insère un encadré stylisé sur le contexte pratique, la météo ou la circulation en Ariège sous cette forme exacte : <div style="background: #f4f6f8; border-left: 4px solid #0073aa; padding: 15px; margin: 20px 0; font-size: 18px;"><strong>Point pratique / Météo & Circulation en Ariège :</strong> [Détails pratiques liés au sujet]</div>.
+    - TAILLE DE TEXTE : Tous les paragraphes du corps de texte doivent utiliser la balise <p style="font-size: 18px; line-height: 1.6;">.
+    - DONNÉES STRUCTURÉES (SCHEMA.ORG) : À la toute fin du HTML, ajoute un bloc de données structurées JSON-LD valide pour un article d'actualité de type NewsArticle : <script type="application/ld+json">{{"@context": "https://schema.org", "@type": "NewsArticle", "headline": "TITRE_ARTICLE", "description": "META_DESCRIPTION"}}</script>.
     - APPEL À L'ENGAGEMENT : Termine par une invitation aux Ariégeois à réagir.
-    - LONGUEUR : Vise un article dense et complet de **500 à 650 mots**.
+    - LONGUEUR : 500 à 650 mots.
     
     {linking_instructions}
     
@@ -153,8 +156,9 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
       "slug_url": "url-courte",
       "meta_description": "Extrait SEO accrocheur de 145 à 155 caractères maximum résumant l'article pour Google",
       "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville", "Sujet principal"],
-      "contenu_html": "Corps complet et détaillé de l'article en HTML respectant toutes les consignes (chapô, liste ul à 4 points, plusieurs h2, paragraphes 18px, blockquote italique)",
-      "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
+      "contenu_html": "Corps complet et détaillé en HTML intégrant chapô, liste à puces, h2, balise [IMAGE_2], paragraphes 18px, encadré pratique, blockquote italique et script ld+json à la fin",
+      "mot_cle_photo": "2 mots-clés simples en anglais pour la photo principale Unsplash",
+      "mot_cle_photo_2": "2 mots-clés simples en anglais pour la seconde photo Unsplash",
       "nom_categorie": "Choisis obligatoirement parmi cette liste exacte : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
     
@@ -191,7 +195,7 @@ def upload_unsplash_image(keyword, alt_description):
             break
 
     if not photo:
-        return None
+        return None, None
 
     img_url = photo["urls"]["regular"]
     photographer = photo["user"]["name"]
@@ -221,8 +225,8 @@ def upload_unsplash_image(keyword, alt_description):
             auth=(WP_USER, WP_APP_PASS),
             headers=HEADERS_WP
         )
-        return media_id
-    return None
+        return media_id, img_url
+    return None, None
     
 def run():
     existing_titles = get_already_published_titles()
@@ -255,7 +259,7 @@ def run():
             if not clean_summary:
                 clean_summary = clean_title
 
-            print(f"    [Rédaction Approfondie] {clean_title}")
+            print(f"    [Rédaction Optimisée (Schema.org, Double Image, Encadré)] {clean_title}")
             try:
                 article = rewrite_article_seo(clean_title, clean_summary, WP_URL, recent_posts)
                 
@@ -270,7 +274,16 @@ def run():
                             if t_id:
                                 tag_ids.append(t_id)
 
-                media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
+                # 1ère image (Mise en avant)
+                media_id, _ = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
+
+                # 2ème image (Insérée au milieu du texte via [IMAGE_2])
+                _, image_url_2 = upload_unsplash_image(article.get("mot_cle_photo_2", "pyrenees nature"), article["titre_seo"])
+
+                content_html = article.get("contenu_html", "")
+                if image_url_2 and "[IMAGE_2]" in content_html:
+                    img_tag_html = f'<figure style="margin: 25px 0;"><img src="{image_url_2}" alt="{article["titre_seo"]}" style="width: 100%; border-radius: 8px;" /><figcaption style="font-size: 14px; text-align: center; color: #666; margin-top: 5px;">Illustration thématique - Actu TV 09</figcaption></figure>'
+                    content_html = content_html.replace("[IMAGE_2]", img_tag_html)
 
                 focus_keyword = tags_list[0] if tags_list and isinstance(tags_list, list) else "Ariège"
 
@@ -278,7 +291,7 @@ def run():
                     "title": article["titre_seo"],
                     "slug": article.get("slug_url", "actu-ariege"),
                     "excerpt": article.get("meta_description", ""),
-                    "content": article["contenu_html"],
+                    "content": content_html,
                     "status": "publish",
                     "featured_media": media_id,
                     "categories": [cat_id],
@@ -299,7 +312,7 @@ def run():
 
                 if res.status_code == 201:
                     articles_created += 1
-                    print(f"    [SUCCÈS - ARTICLE APPROFONDI] Article publié : {article['titre_seo']}")
+                    print(f"    [SUCCÈS - OPTIMISATIONS AVANCÉES OK] Article publié : {article['titre_seo']}")
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
