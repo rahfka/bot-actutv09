@@ -1,4 +1,3 @@
-# Actualisation forcée du bot d'actualité Ariège
 import os
 import json
 import feedparser
@@ -14,9 +13,10 @@ UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
+HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
 RSS_SOURCES = [
-    "https://news.google.com/rss/search?q=Ari%C3%A8ge+when:12h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Ari%C3%A8ge+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://france3-regions.franceinfo.fr/occitanie/ariege/rss.xml",
     "https://actu.fr/occitanie/ariege_09/rss.xml"
 ]
@@ -27,13 +27,9 @@ def get_already_published_titles():
         auth=(WP_USER, WP_APP_PASS),
         headers=HEADERS_WP
     )
-    print(f"Statut connexion WordPress : {res.status_code}")
+    print(f"Connexion WordPress : {res.status_code}")
     if res.status_code == 200:
-        titles = [post["title"]["rendered"].lower() for post in res.json()]
-        print(f"Articles déjà présents sur le site : {len(titles)}")
-        return titles
-    else:
-        print(f"ERREUR WordPress : {res.text}")
+        return [post["title"]["rendered"].lower() for post in res.json()]
     return []
 
 def rewrite_article_seo(title, summary):
@@ -45,7 +41,7 @@ def rewrite_article_seo(title, summary):
     Rédige un article d'actualité original, factuel, sans aucun plagiat.
     Contraintes :
     - Ton journalistique local neutre et fluide.
-    - HTML propre uniquement avec <p>, <h2> et <ul><li> (sans <h1>, sans style CSS fixe pour un affichage parfait sur mobile, tablette et ordinateur).
+    - HTML propre uniquement avec <p>, <h2> et <ul><li> (sans <h1>, sans style CSS fixe).
     - Longueur : 350 à 450 mots.
     - Réponds UNIQUEMENT en JSON strict avec ces clés :
       "titre_seo": "Titre accrocheur de 60 caractères max",
@@ -105,53 +101,59 @@ def upload_unsplash_image(keyword, alt_description):
 
 def run():
     existing_titles = get_already_published_titles()
+    existing_text = " ".join(existing_titles)
     articles_created = 0
 
     for rss_url in RSS_SOURCES:
-        print(f"Inspection du flux : {rss_url}")
-        feed = feedparser.parse(rss_url)
-        print(f"Articles trouvés dans le flux : {len(feed.entries)}")
-        
+        print(f"Lecture du flux : {rss_url}")
+        try:
+            resp = requests.get(rss_url, headers=HEADERS_RSS, timeout=10)
+            feed = feedparser.parse(resp.content)
+        except Exception as e:
+            print(f"Erreur lecture flux : {e}")
+            continue
+
+        print(f" -> {len(feed.entries)} articles trouvés")
+
         for entry in feed.entries[:2]:
-            print(f" -> Analyse : {entry.title}")
-            if any(word in " ".join(existing_titles) for word in entry.title.lower().split()[:4]):
-                print("    [Ignoré] Déjà présent sur le site.")
-                continue
-            
-            summary_raw = entry.get("summary", entry.get("description", ""))
-            clean_summary = BeautifulSoup(summary_raw, "html.parser").get_text()
-            
-            if len(clean_summary) < 20:
-                print("    [Ignoré] Résumé trop court ou vide.")
+            # Filtre anti-doublon intelligent : ignore uniquement les petits mots (< 5 lettres)
+            significant_words = [w for w in entry.title.lower().split() if len(w) >= 5 and w != "ariège"]
+            if significant_words and all(w in existing_text for w in significant_words[:3]):
+                print(f"    [Ignoré - déjà publié] {entry.title}")
                 continue
 
-            print("    [OK] Rédaction de l'article avec Gemini...")
-            article = rewrite_article_seo(entry.title, clean_summary)
-            
-            print("    [OK] Téléchargement de l'image Unsplash...")
-            media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
+            summary_raw = entry.get("summary", entry.get("description", entry.title))
+            clean_summary = BeautifulSoup(summary_raw, "html.parser").get_text().strip()
+            if not clean_summary:
+                clean_summary = entry.title
 
-            post_data = {
-                "title": article["titre_seo"],
-                "content": article["contenu_html"],
-                "status": "draft",
-                "featured_media": media_id
-            }
+            print(f"    [Rédaction en cours] {entry.title}")
+            try:
+                article = rewrite_article_seo(entry.title, clean_summary)
+                media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
 
-            print("    [OK] Envoi du brouillon vers WordPress...")
-            res = requests.post(
-                f"{WP_URL}/wp-json/wp/v2/posts",
-                json=post_data,
-                auth=(WP_USER, WP_APP_PASS),
-                headers=HEADERS_WP
-            )
-            
-            if res.status_code == 201:
-                articles_created += 1
-                print(f"    [SUCCÈS] Brouillon créé : {article['titre_seo']}")
-            else:
-                print(f"    [ERREUR WP] Code {res.status_code} : {res.text}")
-                
+                post_data = {
+                    "title": article["titre_seo"],
+                    "content": article["contenu_html"],
+                    "status": "draft",
+                    "featured_media": media_id
+                }
+
+                res = requests.post(
+                    f"{WP_URL}/wp-json/wp/v2/posts",
+                    json=post_data,
+                    auth=(WP_USER, WP_APP_PASS),
+                    headers=HEADERS_WP
+                )
+
+                if res.status_code == 201:
+                    articles_created += 1
+                    print(f"    [SUCCÈS] Brouillon créé : {article['titre_seo']}")
+                else:
+                    print(f"    [ERREUR WP {res.status_code}] : {res.text}")
+            except Exception as e:
+                print(f"    [ERREUR TRAITEMENT] : {e}")
+
             if articles_created >= 2:
                 return
 
