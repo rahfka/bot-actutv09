@@ -13,7 +13,7 @@ UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
-# Sources RSS enrichies : Villes principales + Thématiques (Tourisme, Montagne, Thermal, Vie locale)
+# Sources RSS enrichies : Villes principales + Thématiques
 RSS_SOURCES = [
     "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
@@ -27,6 +27,13 @@ RSS_SOURCES = [
     "https://actu.fr/occitanie/ariege/rss.xml"
     "https://news.google.com/rss/search?q=tourisme+ariege+pyrenees+when:24h&hl=fr&gl=FR&ceid=FR:fr"
 ]
+
+def clean_source_title(raw_title):
+    """Supprime le nom du média source après le dernier tiret ou barre verticale."""
+    for separator in [" - ", " | ", " – "]:
+        if separator in raw_title:
+            raw_title = raw_title.rsplit(separator, 1)[0]
+    return raw_title.strip()
 
 def get_already_published_titles():
     res = requests.get(
@@ -124,23 +131,27 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     """
 
     prompt = f"""
-    Tu es journaliste local en Ariège (09). À partir de cette information :
+    Tu es journaliste local en Ariège (09) pour le média Actu TV 09. À partir de cette information :
     Titre : {title}
     Résumé : {summary}
 
     Rédige un article d'actualité original, factuel, sans aucun plagiat.
     Contraintes SEO et de mise en forme strictes :
+    - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent (pas de mention de La Dépêche, Actu.fr, Gazette, etc.).
     - Ton journalistique local neutre et fluide.
-    - CHAPÔ (INTRODUCTION) : Commence obligatoirement l'article par un paragraphe de chapô en GRAS et en taille 18px (<p style="font-size: 18px; line-height: 1.6;"><strong>Résumé percutant de l'information en une ou deux phrases.</strong></p>) pour résumer l'actualité.
+    - CHAPÔ (INTRODUCTION) : Commence obligatoirement l'article par un paragraphe de chapô en GRAS et en taille 18px (<p style="font-size: 18px; line-height: 1.6;"><strong>Résumé percutant de l'information en une ou deux phrases.</strong></p>).
+    - POINTS CLÉS ("L'ESSENTIEL") : Juste après le chapô, insère obligatoirement une courte liste à puces de 3 points clés résumant l'essentiel pour les lecteurs pressés, formatée exactement ainsi : <ul style="font-size: 18px; line-height: 1.6;"><li>Point 1</li><li>Point 2</li><li>Point 3</li></ul>.
     - TAILLE DE TEXTE : Tous les autres paragraphes du corps de texte doivent obligatoirement utiliser la balise <p style="font-size: 18px; line-height: 1.6;">.
     - SOUS-TITRE : Utilise obligatoirement au moins un sous-titre <h2> au milieu du texte (sans <h1>).
+    - APPEL À L'ENGAGEMENT : Termine le dernier paragraphe par une courte invitation naturelle aux habitants à réagir ou partager l'information.
     - Longueur totale : 350 à 450 mots.
     {linking_instructions}
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
       "titre_seo": "Titre percutant de 45 caractères maximum pour respecter SureRank",
       "slug_url": "url-courte",
+      "meta_description": "Extrait SEO accrocheur de 145 à 155 caractères maximum résumant l'article pour Google",
       "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville", "Sujet principal"],
-      "contenu_html": "Corps de l'article en HTML avec le chapô en gras, les paragraphes <p style='font-size: 18px; line-height: 1.6;'>, le sous-titre <h2> et le bloc <blockquote> en italique inclus",
+      "contenu_html": "Corps complet de l'article en HTML respectant toutes les balises demandées (chapô, liste ul, paragraphes 18px, sous-titre h2, blockquote italique)",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
       "nom_categorie": "Choisis obligatoirement parmi cette liste exacte : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
@@ -230,19 +241,21 @@ def run():
         print(f" -> {len(feed.entries)} articles trouvés")
 
         for entry in feed.entries[:2]:
-            significant_words = [w for w in entry.title.lower().split() if len(w) >= 5 and w != "ariège"]
+            clean_title = clean_source_title(entry.title)
+            
+            significant_words = [w for w in clean_title.lower().split() if len(w) >= 5 and w != "ariège"]
             if significant_words and all(w in existing_text for w in significant_words[:3]):
-                print(f"    [Ignoré - déjà publié] {entry.title}")
+                print(f"    [Ignoré - déjà publié] {clean_title}")
                 continue
 
-            summary_raw = entry.get("summary", entry.get("description", entry.title))
+            summary_raw = entry.get("summary", entry.get("description", clean_title))
             clean_summary = BeautifulSoup(summary_raw, "html.parser").get_text().strip()
             if not clean_summary:
-                clean_summary = entry.title
+                clean_summary = clean_title
 
-            print(f"    [Rédaction SEO : Chapô + Thématiques + Texte 18px] {entry.title}")
+            print(f"    [Rédaction SEO Complète] {clean_title}")
             try:
-                article = rewrite_article_seo(entry.title, clean_summary, WP_URL, recent_posts)
+                article = rewrite_article_seo(clean_title, clean_summary, WP_URL, recent_posts)
                 
                 cat_id = get_or_create_category(article.get("nom_categorie", "Midi pyrénées"))
                 
@@ -262,6 +275,7 @@ def run():
                 post_data = {
                     "title": article["titre_seo"],
                     "slug": article.get("slug_url", "actu-ariege"),
+                    "excerpt": article.get("meta_description", ""),
                     "content": article["contenu_html"],
                     "status": "publish",
                     "featured_media": media_id,
@@ -283,7 +297,7 @@ def run():
 
                 if res.status_code == 201:
                     articles_created += 1
-                    print(f"    [SUCCÈS - ARTICLE PRO] Article publié : {article['titre_seo']}")
+                    print(f"    [SUCCÈS - PUBLICATION COMPLÈTE] Article publié : {article['titre_seo']}")
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
