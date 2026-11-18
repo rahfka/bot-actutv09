@@ -227,7 +227,7 @@ def parse_json_safely(raw_text):
 
 
 def get_available_gemini_model(api_key):
-    """Interroge l'API Google pour trouver dynamiquement un modèle compatible generateContent."""
+    """Interroge l'API Google ou utilise directement le modèle stable recommandé."""
     list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
     try:
         res = requests.get(list_url, timeout=10)
@@ -239,6 +239,21 @@ def get_available_gemini_model(api_key):
                 methods = m.get("supportedGenerationMethods", [])
                 if "generateContent" in methods:
                     supported_models.append(name)
+            
+            # Recherche en priorité d'un modèle flash récent dans la liste
+            for m in supported_models:
+                if "flash" in m.lower():
+                    print(f"    [Info] Modèle détecté automatiquement : {m}")
+                    return m
+            
+            if supported_models:
+                return supported_models[0]
+    except Exception as e:
+        print(f"    [Avertissement] Listing dynamique impossible : {e}")
+    
+    # Valeur de secours directe et à jour exigée par l'API
+    return "gemini-3.8-flash"
+
             
             # Priorité aux modèles "flash" récents s'ils existent dans la liste
             for m in supported_models:
