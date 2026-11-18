@@ -15,11 +15,17 @@ HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb
 
 # Multiples sources ciblées sur l'Ariège et ses villes
 RSS_SOURCES = [
-    "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=Lavelanet+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
+"https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://news.google.com/rss/search?q=Lavelanet+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://news.google.com/rss/search?q=Tarascon-sur-Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://news.google.com/rss/search?q=Mazeres+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://news.google.com/rss/search?q=Ax-les-Thermes+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+"https://www.ladepeche.fr/ariège/rss.xml",
+"https://actu.fr/occitanie/ariege/rss.xml"
+
 ]
 
 def get_already_published_titles():
@@ -108,13 +114,13 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     if recent_posts:
         posts_list_str = "\n".join([f"- Titre : \"{p['title']}\" | Lien : {p['link']}" for p in recent_posts])
         linking_instructions = f"""
-    - MAILLAGE INTERNE EN MODE CITATION OBLIGATOIRE : Insère obligatoirement dans le contenu HTML un bloc de citation de type <blockquote> qui met en avant un article connexe parmi cette liste, sous forme d'encadré (par exemple avec la mention "À lire aussi :" ou similaire) :
+    - MAILLAGE INTERNE EN CITATION & ITALIQUE OBLIGATOIRE : Insère obligatoirement dans le contenu HTML un bloc de citation <blockquote> avec le texte et le lien en ITALIQUE (balise <em>) mettant en avant un article connexe parmi cette liste :
     {posts_list_str}
-    Exemple de format attendu dans le HTML : <blockquote>À lire aussi : <a href="URL_DE_L_ARTICLE">Titre exact de l'article</a></blockquote>
+    Exemple exact de format attendu : <blockquote style="font-size: 18px;"><em>À lire aussi : <a href="URL_DE_L_ARTICLE">Titre exact de l'article</a></em></blockquote>
     """
     else:
         linking_instructions = f"""
-    - MAILLAGE INTERNE EN MODE CITATION OBLIGATOIRE : Insère un bloc de citation <blockquote> dans le HTML pointant vers le site (<a href="{site_url}">Actu TV 09</a>).
+    - MAILLAGE INTERNE EN CITATION & ITALIQUE OBLIGATOIRE : Insère un bloc de citation <blockquote style="font-size: 18px;"><em>À lire aussi : <a href="{site_url}">Toute l'actualité sur Actu TV 09</a></em></blockquote>.
     """
 
     prompt = f"""
@@ -123,16 +129,17 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     Résumé : {summary}
 
     Rédige un article d'actualité original, factuel, sans aucun plagiat.
-    Contraintes SEO strictes :
+    Contraintes SEO et de mise en forme strictes :
     - Ton journalistique local neutre et fluide.
-    - HTML propre : utilise obligatoirement au moins un sous-titre <h2> au milieu du texte, ainsi que des paragraphes <p> (sans <h1>, sans style CSS fixe).
+    - TAILLE DE TEXTE : Tous les paragraphes doivent obligatoirement utiliser la balise <p style="font-size: 18px; line-height: 1.6;"> pour garantir une lecture confortable et grande.
+    - SOUS-TITRE : Utilise obligatoirement au moins un sous-titre <h2> au milieu du texte (sans <h1>).
     - Longueur : 350 à 450 mots.
     {linking_instructions}
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
       "titre_seo": "Titre percutant de 45 caractères maximum pour respecter SureRank",
       "slug_url": "url-courte",
       "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville", "Sujet principal"],
-      "contenu_html": "Corps de l'article en HTML avec sous-titre h2 et le bloc <blockquote> de maillage interne inclus",
+      "contenu_html": "Corps de l'article en HTML avec les paragraphes <p style='font-size: 18px; line-height: 1.6;'>, le sous-titre <h2> et le bloc <blockquote> en italique inclus",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
       "nom_categorie": "Choisis obligatoirement parmi cette liste exacte : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
@@ -232,7 +239,7 @@ def run():
             if not clean_summary:
                 clean_summary = entry.title
 
-            print(f"    [Rédaction SEO avec Maillage en Citation <blockquote>] {entry.title}")
+            print(f"    [Rédaction SEO : Texte 18px & Citation Italique] {entry.title}")
             try:
                 article = rewrite_article_seo(entry.title, clean_summary, WP_URL, recent_posts)
                 
@@ -275,7 +282,7 @@ def run():
 
                 if res.status_code == 201:
                     articles_created += 1
-                    print(f"    [SUCCÈS - MAILLAGE CITATION OK] Article publié : {article['titre_seo']}")
+                    print(f"    [SUCCÈS - RENDU OPTIMAL] Article publié : {article['titre_seo']}")
                 else:
                     print(f"    [ERREUR WP {res.status_code}] : {res.text}")
             except Exception as e:
