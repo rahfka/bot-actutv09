@@ -282,7 +282,7 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
       "nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
 
-    openrouter_url = "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)"
+    openrouter_url = "https://openrouter.ai/api/v1/chat/completions"
     headers = {
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
         "Content-Type": "application/json",
@@ -359,9 +359,9 @@ def upload_unsplash_image(keyword, alt_description):
             continue
 
     if not photo:
-        img_url = "[https://images.unsplash.com/photo-1506744038136-46273834b3fb](https://images.unsplash.com/photo-1506744038136-46273834b3fb)"
+        img_url = "[https://images.unsplash.com/photo-1506744038136-46273834b3fb
         photographer = "Unsplash"
-        photographer_url = "[https://unsplash.com](https://unsplash.com)"
+        photographer_url = "https://unsplash.com"
     else:
         img_url = photo["urls"]["regular"]
         photographer = photo["user"]["name"]
