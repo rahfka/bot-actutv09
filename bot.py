@@ -16,7 +16,6 @@ WP_APP_PASS = os.environ["WP_APP_PASS"].strip()
 OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"].strip()
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"].strip()
 
-# 1 seul nouvel article (le plus récent) par catégorie à chaque exécution
 MAX_ARTICLES_PER_CATEGORY = 1
 ENTRIES_PER_FEED = 3
 
@@ -28,8 +27,8 @@ HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb
 FREE_OPENROUTER_MODELS = [
     "openrouter/free",
     "meta-llama/llama-3.3-70b-instruct:free",
-    "mistralai/mistral-small-3.1-24b-instruct:free",
-    "qwen/qwen-2.5-72b-instruct:free"
+    "qwen/qwen-2.5-72b-instruct:free",
+    "mistralai/mistral-small-3.1-24b-instruct:free"
 ]
 
 LOCAL_LOCATIONS = [
@@ -39,7 +38,6 @@ LOCAL_LOCATIONS = [
     "Couserans", "Toulouse", "Blagnac", "Ariège"
 ]
 
-# Flux classés par thématique pour couvrir chaque catégorie avec les infos les plus fraîches
 RSS_SOURCES_BY_CATEGORY = {
     "Midi pyrénées": [
         "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
@@ -120,7 +118,10 @@ def is_already_published(clean_title, existing_titles):
     if any(title_lower == existing for existing in existing_titles):
         return True
 
-    stop_words = {"ariège", "ariege", "dans", "pour", "avec", "sans", "plus", "entre", "après", "avant", "cette", "leurs"}
+    stop_words = {
+        "ariège", "ariege", "dans", "pour", "avec", "sans",
+        "plus", "entre", "après", "avant", "cette", "leurs"
+    }
     sig_words = [
         re.sub(r"[^\w]", "", w)
         for w in title_lower.split()
@@ -222,16 +223,27 @@ def parse_json_safely(raw_text):
     cleaned = (raw_text or "").strip()
     if not cleaned:
         raise ValueError("Réponse vide reçue (0 caractère)")
+
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.DOTALL).strip()
-    return json.loads(cleaned)
+
+    start_idx = cleaned.find("{")
+    end_idx = cleaned.rfind("}")
+    if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
+        cleaned = cleaned[start_idx:end_idx + 1]
+
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        fixed = re.sub(r'(?<!\\)\r?\n', '\\n', cleaned)
+        return json.loads(fixed)
 
 
 def rewrite_article_seo(title, summary, site_url, recent_posts, target_category):
     global CACHED_WORKING_MODEL
 
     if recent_posts:
-        posts_list_str = "\n".join([f"- Titre : \"{p['title']}\" | Lien : {p['link']}" for p in recent_posts])
+        posts_list_str = "\n".join([f'- Titre : "{p["title"]}" | Lien : {p["link"]}' for p in recent_posts])
         linking_instructions = f"""
     - MAILLAGE INTERNE EN CITATION & ITALIQUE OBLIGATOIRE : Insère obligatoirement dans le corps de l'article HTML un bloc de citation <blockquote> avec le texte et le lien en ITALIQUE (balise <em>) mettant en avant un article connexe parmi cette liste :
     {posts_list_str}
@@ -292,9 +304,9 @@ def rewrite_article_seo(title, summary, site_url, recent_posts, target_category)
     for model_name in models_to_try:
         payload = {
             "model": model_name,
-            "max_tokens": 1600,
+            "max_tokens": 2500,
             "messages": [
-                {"role": "system", "content": "Tu réponds uniquement avec un JSON valide, sans texte autour."},
+                {"role": "system", "content": "Tu réponds uniquement avec un objet JSON valide et complet, sans texte avant ou après."},
                 {"role": "user", "content": prompt}
             ],
             "response_format": {"type": "json_object"}
@@ -312,15 +324,37 @@ def rewrite_article_seo(title, summary, site_url, recent_posts, target_category)
             continue
 
         if response.status_code == 200:
-            if CACHED_WORKING_MODEL != model_name:
-                CACHED_WORKING_MODEL = model_name
-                print(f"    [Modèle OpenRouter actif] : {model_name}")
             data = response.json()
             try:
-                content_str = data["choices"][0]["message"]["content"]
+                content_str = (data["choices"][0]["message"]["content"] or "").strip()
             except Exception as e:
-                raise RuntimeError(f"Structure de réponse OpenRouter inattendue : {str(data)[:300]}") from e
-            return parse_json_safely(content_str)
+                last_error = f"Structure de réponse inattendue sur {model_name}: {e}"
+                if CACHED_WORKING_MODEL == model_name:
+                    CACHED_WORKING_MODEL = None
+                continue
+
+            if not content_str:
+                last_error = f"Réponse vide (0 caractère) sur {model_name}"
+                print(f"    [Avertissement] Réponse vide sur {model_name}, essai du modèle suivant...")
+                if CACHED_WORKING_MODEL == model_name:
+                    CACHED_WORKING_MODEL = None
+                time.sleep(2)
+                continue
+
+            try:
+                parsed = parse_json_safely(content_str)
+                if CACHED_WORKING_MODEL != model_name:
+                    CACHED_WORKING_MODEL = model_name
+                    print(f"    [Modèle OpenRouter actif] : {model_name}")
+                return parsed
+            except json.JSONDecodeError as e:
+                last_error = f"JSON tronqué ou invalide sur {model_name}: {e}"
+                print(f"    [Avertissement] JSON incomplet sur {model_name}, essai du modèle suivant...")
+                if CACHED_WORKING_MODEL == model_name:
+                    CACHED_WORKING_MODEL = None
+                time.sleep(2)
+                continue
+
         elif response.status_code in (400, 404, 429, 502, 503):
             last_error = f"HTTP {response.status_code} sur {model_name}"
             if CACHED_WORKING_MODEL == model_name:
@@ -415,7 +449,6 @@ def run():
             except Exception as e:
                 print(f"    [Erreur flux] {e}")
 
-        # Classement du plus récent au plus ancien sur l'ensemble des flux de la catégorie
         sorted_candidates = sort_entries_by_recency(candidates)
         seen_in_cycle = set()
         published_for_this_cat = False
