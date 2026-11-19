@@ -12,8 +12,12 @@ from bs4 import BeautifulSoup
 WP_URL = os.environ["WP_URL"].strip().strip("[]").rstrip("/")
 WP_USER = os.environ["WP_USER"].strip()
 WP_APP_PASS = os.environ["WP_APP_PASS"].strip()
-OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"].strip()
+GROQ_API_KEY = os.environ["GROQ_API_KEY"].strip()
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"].strip()
+
+GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+UNSPLASH_SEARCH_URL = "https://api.unsplash.com/search/photos"
+UNSPLASH_FALLBACK_URL = "https://images.unsplash.com/photo-1506744038136-46273834b3fb"
 
 MAX_ARTICLES_PER_CATEGORY = 1
 ENTRIES_PER_FEED = 2
@@ -23,12 +27,9 @@ ALLOWED_CATEGORIES = ["Midi pyrénées", "Faits divers", "Société", "Monde", "
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
-FREE_OPENROUTER_MODELS = [
-    "openrouter/free",
-    "meta-llama/llama-3.3-70b-instruct:free",
-    "deepseek/deepseek-r1-0528:free",
-    "google/gemma-3-12b-it:free",
-    "qwen/qwen3-235b-a22b:free"
+GROQ_MODELS = [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant"
 ]
 
 LOCAL_LOCATIONS = [
@@ -62,7 +63,6 @@ RSS_SOURCES_BY_CATEGORY = {
 }
 
 CACHED_WORKING_MODEL = None
-DEAD_FREE_MODELS = set()
 
 
 def clean_source_title(raw_title):
@@ -82,15 +82,6 @@ def sort_entries_by_recency(entries):
                 return 0
         return 0
     return sorted(entries, key=ts, reverse=True)
-
-
-def normalize_category(cat_name):
-    if cat_name in ALLOWED_CATEGORIES:
-        return cat_name
-    for cat in ALLOWED_CATEGORIES:
-        if cat.lower() == str(cat_name).strip().lower():
-            return cat
-    return "Midi pyrénées"
 
 
 def get_already_published_titles():
@@ -194,7 +185,7 @@ def parse_json_safely(raw_text):
 
 
 def rewrite_article_seo(title, summary, site_url, recent_posts, target_category):
-    global CACHED_WORKING_MODEL, DEAD_FREE_MODELS
+    global CACHED_WORKING_MODEL
 
     if recent_posts:
         posts_str = "\n".join([f'- Titre : "{p["title"]}" | Lien : {p["link"]}' for p in recent_posts])
@@ -240,30 +231,30 @@ def rewrite_article_seo(title, summary, site_url, recent_posts, target_category)
     """
 
     headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": site_url,
-        "X-Title": "Actu TV 09 Bot"
+        "Authorization": f"Bearer {GROQ_API_KEY}",
+        "Content-Type": "application/json"
     }
 
     candidates = []
-    if CACHED_WORKING_MODEL and CACHED_WORKING_MODEL not in DEAD_FREE_MODELS:
+    if CACHED_WORKING_MODEL:
         candidates.append(CACHED_WORKING_MODEL)
-    for m in FREE_OPENROUTER_MODELS:
-        if m not in candidates and m not in DEAD_FREE_MODELS:
+    for m in GROQ_MODELS:
+        if m not in candidates:
             candidates.append(m)
 
     last_error = ""
     for model_name in candidates:
         try:
             res = requests.post(
-                "https://openrouter.ai/api/v1/chat/completions",
+                GROQ_CHAT_URL,
                 headers=headers,
                 json={
                     "model": model_name,
                     "max_tokens": 2500,
+                    "temperature": 0.6,
+                    "response_format": {"type": "json_object"},
                     "messages": [
-                        {"role": "system", "content": "Réponds uniquement en JSON valide, sans texte autour."},
+                        {"role": "system", "content": "Tu réponds uniquement en JSON valide, sans texte autour."},
                         {"role": "user", "content": prompt}
                     ]
                 },
@@ -278,30 +269,28 @@ def rewrite_article_seo(title, summary, site_url, recent_posts, target_category)
                 content = (res.json()["choices"][0]["message"]["content"] or "").strip()
                 parsed = parse_json_safely(content)
                 CACHED_WORKING_MODEL = model_name
-                print(f"    [Modèle actif] {model_name}")
+                print(f"    [Modèle Groq actif] {model_name}")
                 return parsed
             except Exception as e:
                 last_error = f"Réponse invalide {model_name}: {e}"
                 if CACHED_WORKING_MODEL == model_name:
                     CACHED_WORKING_MODEL = None
                 continue
-        elif res.status_code == 404:
-            DEAD_FREE_MODELS.add(model_name)
+        elif res.status_code == 429:
+            last_error = f"HTTP 429 (limite atteinte) {model_name}"
             if CACHED_WORKING_MODEL == model_name:
                 CACHED_WORKING_MODEL = None
-            last_error = f"HTTP 404 (retiré du gratuit) {model_name}"
-            print(f"    [Modèle ignoré 404] {model_name}")
+            time.sleep(3)
             continue
-        elif res.status_code in (400, 429, 502, 503):
+        elif res.status_code in (400, 404, 502, 503):
             last_error = f"HTTP {res.status_code} {model_name}"
             if CACHED_WORKING_MODEL == model_name:
                 CACHED_WORKING_MODEL = None
-            time.sleep(1)
             continue
         else:
-            raise RuntimeError(f"OpenRouter HTTP {res.status_code} ({model_name}) : {res.text[:250]}")
+            raise RuntimeError(f"Groq HTTP {res.status_code} ({model_name}) : {res.text[:250]}")
 
-    raise RuntimeError(f"Aucun modèle OpenRouter disponible ({last_error})")
+    raise RuntimeError(f"Aucun modèle Groq disponible ({last_error})")
 
 
 def upload_unsplash_image(keyword, alt_description):
@@ -310,7 +299,7 @@ def upload_unsplash_image(keyword, alt_description):
             continue
         try:
             res = requests.get(
-                "https://api.unsplash.com/search/photos",
+                UNSPLASH_SEARCH_URL,
                 params={"query": kw, "per_page": 1, "orientation": "landscape", "client_id": UNSPLASH_ACCESS_KEY},
                 timeout=15
             ).json()
@@ -327,7 +316,7 @@ def upload_unsplash_image(keyword, alt_description):
         except Exception:
             continue
     else:
-        img_url = "https://images.unsplash.com/photo-1506744038136-46273834b3fb"
+        img_url = UNSPLASH_FALLBACK_URL
         photographer = "Unsplash"
         photographer_url = "https://unsplash.com"
 
@@ -396,7 +385,7 @@ def run():
             print(f"    [Nouveau -> Rédaction] {clean_title}")
             try:
                 article = rewrite_article_seo(clean_title, clean_summary, WP_URL, recent_posts, category_name)
-                cat_id = get_or_create_category(category_name)
+                cat_id = get_or_create_taxonomy("categories", category_name)
 
                 tag_ids = []
                 tags_list = article.get("mots_cles_seo", ["Ariège", "Actualité locale"])
