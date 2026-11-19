@@ -257,7 +257,7 @@ def rewrite_article_seo(title, summary, site_url, recent_posts, target_category)
     for model_name in candidates:
         try:
             res = requests.post(
-                "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)",
+                "https://openrouter.ai/api/v1/chat/completions",
                 headers=headers,
                 json={
                     "model": model_name,
@@ -310,7 +310,7 @@ def upload_unsplash_image(keyword, alt_description):
             continue
         try:
             res = requests.get(
-                "[https://api.unsplash.com/search/photos](https://api.unsplash.com/search/photos)",
+                "https://api.unsplash.com/search/photos",
                 params={"query": kw, "per_page": 1, "orientation": "landscape", "client_id": UNSPLASH_ACCESS_KEY},
                 timeout=15
             ).json()
@@ -327,9 +327,9 @@ def upload_unsplash_image(keyword, alt_description):
         except Exception:
             continue
     else:
-        img_url = "[https://images.unsplash.com/photo-1506744038136-46273834b3fb](https://images.unsplash.com/photo-1506744038136-46273834b3fb)"
+        img_url = "https://images.unsplash.com/photo-1506744038136-46273834b3fb"
         photographer = "Unsplash"
-        photographer_url = "[https://unsplash.com](https://unsplash.com)"
+        photographer_url = "https://unsplash.com"
 
     try:
         img_data = requests.get(img_url, timeout=20).content
