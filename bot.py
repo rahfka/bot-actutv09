@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup
 WP_URL = os.environ["WP_URL"].strip().strip("[]").rstrip("/")
 WP_USER = os.environ["WP_USER"].strip()
 WP_APP_PASS = os.environ["WP_APP_PASS"].strip()
-GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
+OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"].strip()
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"].strip()
 
 # Quotas stricts pour maîtriser les publications et l'usage
@@ -25,6 +25,13 @@ ALLOWED_CATEGORIES = ["Midi pyrénées", "Faits divers", "Société", "Monde", "
 
 HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
 HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+
+FREE_OPENROUTER_MODELS = [
+    "meta-llama/llama-3.3-70b-instruct:free",
+    "mistralai/mistral-small-3.1-24b-instruct:free",
+    "qwen/qwen-2.5-72b-instruct:free",
+    "google/gemma-3-27b-it:free"
+]
 
 LOCAL_LOCATIONS = [
     "Foix", "Pamiers", "Saint-Girons", "Lavelanet",
@@ -55,7 +62,6 @@ RSS_SOURCES = [
 ]
 
 CACHED_WORKING_MODEL = None
-QUOTA_EXHAUSTED_MODELS = set()
 
 
 def clean_source_title(raw_title):
@@ -229,39 +235,8 @@ def parse_json_safely(raw_text):
     return json.loads(cleaned)
 
 
-def get_candidate_gemini_models(api_key):
-    candidates = []
-    list_url = "[https://generativelanguage.googleapis.com/v1beta/models](https://generativelanguage.googleapis.com/v1beta/models)"
-    try:
-        res = requests.get(list_url, params={"key": api_key}, timeout=10)
-        if res.status_code == 200:
-            models_data = res.json().get("models", [])
-            for m in models_data:
-                name = m.get("name", "").replace("models/", "")
-                methods = m.get("supportedGenerationMethods", [])
-                if "generateContent" in methods and "gemini" in name.lower():
-                    if not any(x in name.lower() for x in ["embedding", "tts", "imagen", "veo", "aqa", "preview"]):
-                        candidates.append(name)
-            for m in models_data:
-                name = m.get("name", "").replace("models/", "")
-                methods = m.get("supportedGenerationMethods", [])
-                if "generateContent" in methods and "gemini" in name.lower() and name not in candidates:
-                    if not any(x in name.lower() for x in ["embedding", "tts", "imagen", "veo", "aqa"]):
-                        candidates.append(name)
-            if candidates:
-                print(f"    [Info API] Modèles détectés : {candidates[:5]}")
-    except Exception as e:
-        print(f"    [Avertissement] Impossible de lister les modèles : {e}")
-
-    for fb in ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.0-flash"]:
-        if fb not in candidates:
-            candidates.append(fb)
-
-    return [m for m in candidates if m not in QUOTA_EXHAUSTED_MODELS]
-
-
 def rewrite_article_seo(title, summary, site_url, recent_posts):
-    global CACHED_WORKING_MODEL, QUOTA_EXHAUSTED_MODELS
+    global CACHED_WORKING_MODEL
 
     linking_instructions = ""
     if recent_posts:
@@ -307,59 +282,64 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
       "nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
 
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "responseMimeType": "application/json"
-        }
+    openrouter_url = "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)"
+    headers = {
+        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": site_url,
+        "X-Title": "Actu TV 09 Bot"
     }
 
-    if CACHED_WORKING_MODEL and CACHED_WORKING_MODEL not in QUOTA_EXHAUSTED_MODELS:
-        models_to_try = [CACHED_WORKING_MODEL] + [m for m in get_candidate_gemini_models(GEMINI_API_KEY) if m != CACHED_WORKING_MODEL]
-    else:
-        models_to_try = get_candidate_gemini_models(GEMINI_API_KEY)
+    models_to_try = [CACHED_WORKING_MODEL] if CACHED_WORKING_MODEL else []
+    for m in FREE_OPENROUTER_MODELS:
+        if m not in models_to_try:
+            models_to_try.append(m)
 
     last_error = ""
     response = None
 
     for model_name in models_to_try:
-        gemini_url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_name}:generateContent"
-        response = requests.post(
-            gemini_url,
-            params={"key": GEMINI_API_KEY},
-            headers={"Content-Type": "application/json"},
-            json=payload,
-            timeout=35
-        )
+        payload = {
+            "model": model_name,
+            "messages": [
+                {"role": "system", "content": "Tu réponds uniquement avec un JSON valide, sans texte autour."},
+                {"role": "user", "content": prompt}
+            ],
+            "response_format": {"type": "json_object"}
+        }
+
+        try:
+            response = requests.post(
+                openrouter_url,
+                headers=headers,
+                json=payload,
+                timeout=45
+            )
+        except Exception as e:
+            last_error = f"Erreur réseau sur {model_name}: {e}"
+            continue
 
         if response.status_code == 200:
             if CACHED_WORKING_MODEL != model_name:
                 CACHED_WORKING_MODEL = model_name
-                print(f"    [Modèle actif verrouillé] : {model_name}")
+                print(f"    [Modèle OpenRouter actif] : {model_name}")
             data = response.json()
             try:
-                content_str = data["candidates"][0]["content"]["parts"][0]["text"]
+                content_str = data["choices"][0]["message"]["content"]
             except Exception as e:
-                raise RuntimeError(f"Structure de réponse Gemini inattendue : {str(data)[:300]}") from e
+                raise RuntimeError(f"Structure de réponse OpenRouter inattendue : {str(data)[:300]}") from e
             return parse_json_safely(content_str)
-        elif response.status_code == 429:
-            print(f"    [Quota 429 sur {model_name}] -> essai du modèle suivant...")
-            QUOTA_EXHAUSTED_MODELS.add(model_name)
+        elif response.status_code in (404, 429, 502, 503):
+            last_error = f"HTTP {response.status_code} sur {model_name}"
             if CACHED_WORKING_MODEL == model_name:
                 CACHED_WORKING_MODEL = None
-            last_error = f"429 quota dépassé sur {model_name}"
             time.sleep(2)
             continue
-        elif response.status_code == 404:
-            last_error = f"404 sur {model_name}"
-            if CACHED_WORKING_MODEL == model_name:
-                CACHED_WORKING_MODEL = None
-            continue
         else:
-            raise RuntimeError(f"Gemini HTTP {response.status_code} ({model_name}) : {response.text[:300]}")
+            raise RuntimeError(f"OpenRouter HTTP {response.status_code} ({model_name}) : {response.text[:300]}")
 
     detail = response.text[:300] if response is not None else ""
-    raise RuntimeError(f"Aucun modèle Gemini disponible (quotas ou accès). Dernière erreur : {last_error} | Détail : {detail}")
+    raise RuntimeError(f"Aucun modèle OpenRouter disponible. Dernière erreur : {last_error} | Détail : {detail}")
 
 
 def upload_unsplash_image(keyword, alt_description):
