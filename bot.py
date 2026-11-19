@@ -273,7 +273,7 @@ def rewrite_article_seo(title, summary, site_url, recent_posts, target_category)
       "nom_categorie": "{target_category}"
     """
 
-    openrouter_url = "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)"
+    openrouter_url = "https://openrouter.ai/api/v1/chat/completions"
     headers = {
         "Authorization": f"Bearer {OPENROUTER_API_KEY}",
         "Content-Type": "application/json",
@@ -335,7 +335,7 @@ def rewrite_article_seo(title, summary, site_url, recent_posts, target_category)
 
 
 def upload_unsplash_image(keyword, alt_description):
-    search_url = "[https://api.unsplash.com/search/photos](https://api.unsplash.com/search/photos)"
+    search_url = "https://api.unsplash.com/search/photos"
     keywords_to_try = [keyword, "pyrenees landscape", "mountains nature", "french Pyrenees"]
 
     photo = None
@@ -355,9 +355,9 @@ def upload_unsplash_image(keyword, alt_description):
             continue
 
     if not photo:
-        img_url = "[https://images.unsplash.com/photo-1506744038136-46273834b3fb](https://images.unsplash.com/photo-1506744038136-46273834b3fb)"
+        img_url = "https://images.unsplash.com/photo-1506744038136-46273834b3fb"
         photographer = "Unsplash"
-        photographer_url = "[https://unsplash.com](https://unsplash.com)"
+        photographer_url = "https://unsplash.com"
     else:
         img_url = photo["urls"]["regular"]
         photographer = photo["user"]["name"]
