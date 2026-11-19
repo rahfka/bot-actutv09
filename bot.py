@@ -14,12 +14,12 @@ from bs4 import BeautifulSoup
 WP_URL = os.environ["WP_URL"].strip().strip("[]").rstrip("/")
 WP_USER = os.environ["WP_USER"].strip()
 WP_APP_PASS = os.environ["WP_APP_PASS"].strip()
-OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"].strip()
+GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"].strip()
 
-# Uniquement le dernier article le plus récent par flux, et quota maîtrisé
+# Quotas stricts pour maîtriser les publications et l'usage
 MAX_ARTICLES_PER_CATEGORY = 2
-ENTRIES_PER_FEED = 1
+ENTRIES_PER_FEED = 2
 
 ALLOWED_CATEGORIES = ["Midi pyrénées", "Faits divers", "Société", "Monde", "Medias"]
 
@@ -54,15 +54,8 @@ RSS_SOURCES = [
     "https://news.google.com/rss/search?q=conseil+departemental+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
 ]
 
-OPENROUTER_FREE_MODELS = [
-    "meta-llama/llama-3.3-70b-instruct:free",
-    "qwen/qwen-2.5-72b-instruct:free",
-    "mistralai/mistral-small-3.1-24b-instruct:free",
-    "google/gemma-3-27b-it:free",
-    "openrouter/free"
-]
-
-CACHED_OPENROUTER_MODEL = None
+CACHED_WORKING_MODEL = None
+QUOTA_EXHAUSTED_MODELS = set()
 
 
 def clean_source_title(raw_title):
@@ -111,7 +104,7 @@ def get_already_published_titles():
 def get_recent_posts_for_internal_linking():
     try:
         res = requests.get(
-            f"{WP_URL}/wp-json/wp/v2/posts?per_page=5&status=any",
+            f"{WP_URL}/wp-json/wp/v2/posts?per_page=5&status=publish",
             auth=(WP_USER, WP_APP_PASS),
             headers=HEADERS_WP,
             timeout=15
@@ -198,22 +191,16 @@ def build_local_tags_block(content_html, site_url, category_name, tags_list):
 
     for loc in locations[:3]:
         search_url = f"{site_url}/?s={quote_plus(loc)}"
-        links_html.append(
-            f"<li>Retrouvez toute l'actualité à <a href='{search_url}' title='Actualités {loc}'><strong>{loc}</strong></a> et sur le secteur.</li>"
-        )
+        links_html.append(f"<li>Retrouvez toute l'actualité à <a href='{search_url}' title='Actualités {loc}'><strong>{loc}</strong></a> et sur le secteur.</li>")
 
     if not links_html and tags_list:
         for kw in tags_list[:2]:
             if isinstance(kw, str) and kw.strip():
                 search_url = f"{site_url}/?s={quote_plus(kw.strip())}"
-                links_html.append(
-                    f"<li>Consultez d'autres articles autour de <a href='{search_url}'><strong>{kw.strip()}</strong></a>.</li>"
-                )
+                links_html.append(f"<li>Consultez d'autres articles autour de <a href='{search_url}'><strong>{kw.strip()}</strong></a>.</li>")
 
     cat_search_url = f"{site_url}/?s={quote_plus(category_name)}"
-    links_html.append(
-        f"<li>Explorez la rubrique <a href='{cat_search_url}'><strong>{category_name}</strong></a> et le <a href='{site_url}/'>fil d'actualité complet</a>.</li>"
-    )
+    links_html.append(f"<li>Explorez la rubrique <a href='{cat_search_url}'><strong>{category_name}</strong></a> et le <a href='{site_url}/'>fil d'actualité complet</a>.</li>")
 
     return f"""
 <div class="actutv09-local-hub" style="background:#f8fafc;border:1px solid #e2e8f0;border-left:4px solid #0073aa;border-radius:8px;padding:18px;margin:24px 0;font-size:17px;line-height:1.5;">
@@ -226,10 +213,7 @@ def build_local_tags_block(content_html, site_url, category_name, tags_list):
 
 
 def append_block_before_schema(html_content, block_html):
-    json_ld_pattern = re.compile(
-        r'(\s*<script\s+type=["\']application/ld\+json["\'][^>]*>.*?</script>\s*)$',
-        re.IGNORECASE | re.DOTALL
-    )
+    json_ld_pattern = re.compile(r'(\s*<script\s+type=["\']application/ld\+json["\'][^>]*>.*?</script>\s*)$', re.IGNORECASE | re.DOTALL)
     match = json_ld_pattern.search(html_content)
     if match:
         return html_content[:match.start()] + block_html + match.group(1)
@@ -242,14 +226,42 @@ def parse_json_safely(raw_text):
         raise ValueError("Réponse vide reçue (0 caractère)")
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.DOTALL).strip()
-    match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
-    if match:
-        cleaned = match.group(0)
     return json.loads(cleaned)
 
 
+def get_candidate_gemini_models(api_key):
+    candidates = []
+    list_url = "[https://generativelanguage.googleapis.com/v1beta/models](https://generativelanguage.googleapis.com/v1beta/models)"
+    try:
+        res = requests.get(list_url, params={"key": api_key}, timeout=10)
+        if res.status_code == 200:
+            models_data = res.json().get("models", [])
+            for m in models_data:
+                name = m.get("name", "").replace("models/", "")
+                methods = m.get("supportedGenerationMethods", [])
+                if "generateContent" in methods and "gemini" in name.lower():
+                    if not any(x in name.lower() for x in ["embedding", "tts", "imagen", "veo", "aqa", "preview"]):
+                        candidates.append(name)
+            for m in models_data:
+                name = m.get("name", "").replace("models/", "")
+                methods = m.get("supportedGenerationMethods", [])
+                if "generateContent" in methods and "gemini" in name.lower() and name not in candidates:
+                    if not any(x in name.lower() for x in ["embedding", "tts", "imagen", "veo", "aqa"]):
+                        candidates.append(name)
+            if candidates:
+                print(f"    [Info API] Modèles détectés : {candidates[:5]}")
+    except Exception as e:
+        print(f"    [Avertissement] Impossible de lister les modèles : {e}")
+
+    for fb in ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.0-flash"]:
+        if fb not in candidates:
+            candidates.append(fb)
+
+    return [m for m in candidates if m not in QUOTA_EXHAUSTED_MODELS]
+
+
 def rewrite_article_seo(title, summary, site_url, recent_posts):
-    global CACHED_OPENROUTER_MODEL
+    global CACHED_WORKING_MODEL, QUOTA_EXHAUSTED_MODELS
 
     linking_instructions = ""
     if recent_posts:
@@ -265,13 +277,13 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     """
 
     prompt = f"""
-    Tu es un journaliste d'investigation et d'actualité locale chevronné en Ariège (09) pour le média Actu TV 09.
+    Tu es un journaliste d'investigation et d'actualité locale chevronné en Ariège (09) pour le média Actu TV 09. 
     À partir de cette information de base :
     Titre : {title}
     Résumé : {summary}
 
     Rédige un article d'actualité extrêmement détaillé, fouillé, rigoureux et original, sans aucun plagiat.
-
+    
     Règles de précision, de mise en forme et SEO avancées :
     - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent.
     - CHAPÔ (INTRODUCTION) : Commence obligatoirement par un paragraphe de chapô en GRAS et en taille 18px (<p style="font-size: 18px; line-height: 1.6;"><strong>Résumé percutant et détaillé de l'événement.</strong></p>).
@@ -280,10 +292,10 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
     - ENCADRÉ PRATIQUE LOCAL : Insère un encadré stylisé : <div style="background: #f4f6f8; border-left: 4px solid #0073aa; padding: 15px; margin: 20px 0; font-size: 18px;"><strong>Point pratique / Météo & Circulation en Ariège :</strong> [Détails pratiques]</div>.
     - TAILLE DE TEXTE : Tous les paragraphes du corps de texte doivent utiliser la balise <p style="font-size: 18px; line-height: 1.6;">.
     - DONNÉES STRUCTURÉES (SCHEMA.ORG) : À la toute fin du HTML, ajoute un bloc JSON-LD valide : <script type="application/ld+json">{{"@context": "[https://schema.org](https://schema.org)", "@type": "NewsArticle", "headline": "TITRE_ARTICLE", "description": "META_DESCRIPTION"}}</script>.
-    - LONGUEUR : Impérativement entre 500 et 800 mots (développe le contexte, les enjeux locaux, les impacts concrets et les perspectives sans répéter inutilement).
-
+    - LONGUEUR : 400 à 500 mots.
+    
     {linking_instructions}
-
+    
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict contenant exactement ces clés :
       "titre_seo": "Titre percutant de 45 caractères max",
       "slug_url": "url-courte",
@@ -295,74 +307,59 @@ def rewrite_article_seo(title, summary, site_url, recent_posts):
       "nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
 
-    models_to_try = (
-        [CACHED_OPENROUTER_MODEL] + [m for m in OPENROUTER_FREE_MODELS if m != CACHED_OPENROUTER_MODEL]
-        if CACHED_OPENROUTER_MODEL
-        else list(OPENROUTER_FREE_MODELS)
-    )
-
-    headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "HTTP-Referer": site_url,
-        "X-Title": "Actu TV 09",
-        "Content-Type": "application/json",
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseMimeType": "application/json"
+        }
     }
 
+    if CACHED_WORKING_MODEL and CACHED_WORKING_MODEL not in QUOTA_EXHAUSTED_MODELS:
+        models_to_try = [CACHED_WORKING_MODEL] + [m for m in get_candidate_gemini_models(GEMINI_API_KEY) if m != CACHED_WORKING_MODEL]
+    else:
+        models_to_try = get_candidate_gemini_models(GEMINI_API_KEY)
+
     last_error = ""
-    last_text = ""
+    response = None
 
     for model_name in models_to_try:
-        payload = {
-            "model": model_name,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": "Tu réponds exclusivement en JSON valide, sans texte hors du JSON."
-                },
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ],
-            "temperature": 0.6
-        }
-
-        try:
-            response = requests.post(
-                "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)",
-                headers=headers,
-                json=payload,
-                timeout=60
-            )
-        except Exception as e:
-            last_error = f"Réseau sur {model_name}: {e}"
-            continue
-
-        last_text = response.text[:300]
+        gemini_url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_name}:generateContent"
+        response = requests.post(
+            gemini_url,
+            params={"key": GEMINI_API_KEY},
+            headers={"Content-Type": "application/json"},
+            json=payload,
+            timeout=35
+        )
 
         if response.status_code == 200:
+            if CACHED_WORKING_MODEL != model_name:
+                CACHED_WORKING_MODEL = model_name
+                print(f"    [Modèle actif verrouillé] : {model_name}")
             data = response.json()
             try:
-                content_str = data["choices"][0]["message"]["content"]
+                content_str = data["candidates"][0]["content"]["parts"][0]["text"]
             except Exception as e:
-                raise RuntimeError(f"Structure de réponse OpenRouter inattendue : {str(data)[:300]}") from e
-
-            if CACHED_OPENROUTER_MODEL != model_name:
-                CACHED_OPENROUTER_MODEL = model_name
-                print(f"    [Modèle OpenRouter actif] : {model_name}")
-
+                raise RuntimeError(f"Structure de réponse Gemini inattendue : {str(data)[:300]}") from e
             return parse_json_safely(content_str)
-
-        if response.status_code in (400, 404, 408, 429, 500, 502, 503):
-            last_error = f"HTTP {response.status_code} sur {model_name}"
-            if CACHED_OPENROUTER_MODEL == model_name:
-                CACHED_OPENROUTER_MODEL = None
+        elif response.status_code == 429:
+            print(f"    [Quota 429 sur {model_name}] -> essai du modèle suivant...")
+            QUOTA_EXHAUSTED_MODELS.add(model_name)
+            if CACHED_WORKING_MODEL == model_name:
+                CACHED_WORKING_MODEL = None
+            last_error = f"429 quota dépassé sur {model_name}"
             time.sleep(2)
             continue
+        elif response.status_code == 404:
+            last_error = f"404 sur {model_name}"
+            if CACHED_WORKING_MODEL == model_name:
+                CACHED_WORKING_MODEL = None
+            continue
+        else:
+            raise RuntimeError(f"Gemini HTTP {response.status_code} ({model_name}) : {response.text[:300]}")
 
-        raise RuntimeError(f"OpenRouter HTTP {response.status_code} ({model_name}) : {last_text}")
-
-    raise RuntimeError(f"Aucun modèle OpenRouter disponible. Dernière erreur : {last_error} | {last_text}")
+    detail = response.text[:300] if response is not None else ""
+    raise RuntimeError(f"Aucun modèle Gemini disponible (quotas ou accès). Dernière erreur : {last_error} | Détail : {detail}")
 
 
 def upload_unsplash_image(keyword, alt_description):
@@ -374,11 +371,7 @@ def upload_unsplash_image(keyword, alt_description):
         if not kw:
             continue
         try:
-            res = requests.get(
-                search_url,
-                params={"query": kw, "per_page": 1, "orientation": "landscape", "client_id": UNSPLASH_ACCESS_KEY},
-                timeout=15
-            ).json()
+            res = requests.get(search_url, params={"query": kw, "per_page": 1, "orientation": "landscape", "client_id": UNSPLASH_ACCESS_KEY}, timeout=15).json()
             if res.get("results"):
                 photo = res["results"][0]
                 break
@@ -485,24 +478,13 @@ def run():
                     if loc_id and loc_id not in tag_ids:
                         tag_ids.append(loc_id)
 
-                media_id, _ = upload_unsplash_image(
-                    article.get("mot_cle_photo", "pyrenees landscape"),
-                    article.get("titre_seo", clean_title)
-                )
-                _, image_url_2 = upload_unsplash_image(
-                    article.get("mot_cle_photo_2", "pyrenees nature"),
-                    article.get("titre_seo", clean_title)
-                )
+                media_id, _ = upload_unsplash_image(article.get("mot_cle_photo", "pyrenees landscape"), article.get("titre_seo", clean_title))
+                _, image_url_2 = upload_unsplash_image(article.get("mot_cle_photo_2", "pyrenees nature"), article.get("titre_seo", clean_title))
 
                 titre_final = article.get("titre_seo") or clean_title
 
                 if image_url_2 and "[IMAGE_2]" in content_html:
-                    img_tag_html = (
-                        f'<figure style="margin: 25px 0;">'
-                        f'<img src="{image_url_2}" alt="{titre_final}" style="width: 100%; border-radius: 8px;" />'
-                        f'<figcaption style="font-size: 14px; text-align: center; color: #666; margin-top: 5px;">Illustration thématique - Actu TV 09</figcaption>'
-                        f'</figure>'
-                    )
+                    img_tag_html = f'<figure style="margin: 25px 0;"><img src="{image_url_2}" alt="{titre_final}" style="width: 100%; border-radius: 8px;" /><figcaption style="font-size: 14px; text-align: center; color: #666; margin-top: 5px;">Illustration thématique - Actu TV 09</figcaption></figure>'
                     content_html = content_html.replace("[IMAGE_2]", img_tag_html)
 
                 local_hub_block = build_local_tags_block(content_html, WP_URL, category_name, tags_list)
@@ -515,7 +497,7 @@ def run():
                     "slug": article.get("slug_url", "actu-ariege"),
                     "excerpt": article.get("meta_description", ""),
                     "content": content_html,
-                    "status": "draft",
+                    "status": "publish",
                     "featured_media": media_id,
                     "categories": [cat_id],
                     "tags": tag_ids,
@@ -541,9 +523,18 @@ def run():
                     existing_text += " " + titre_final.lower()
                     if "link" in created_post:
                         recent_posts = [{"title": titre_final, "link": created_post["link"]}] + recent_posts[:4]
-                    print(f"    [BROUILLON CRÉÉ #{articles_created} | {category_name}] {titre_final}")
-
+                    print(f"    [SUCCÈS #{articles_created} | {category_name}] {titre_final}")
+                    
                     time.sleep(5)
                     break
                 else:
-                    
+                    print(f"    [ERREUR WP {res.status_code}] : {res.text}")
+            except Exception as e:
+                print(f"    [ERREUR TRAITEMENT] : {e}")
+                traceback.print_exc()
+
+    print(f"Cycle terminé : {articles_created} article(s) publié(s).")
+
+
+if __name__ == "__main__":
+    run()
