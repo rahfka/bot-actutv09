@@ -359,7 +359,7 @@ def upload_unsplash_image(keyword, alt_description):
             continue
 
     if not photo:
-        img_url = "[https://images.unsplash.com/photo-1506744038136-46273834b3fb
+        img_url = "https://images.unsplash.com/photo-1506744038136-46273834b3fb"
         photographer = "Unsplash"
         photographer_url = "https://unsplash.com"
     else:
