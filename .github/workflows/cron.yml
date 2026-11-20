@@ -1,16 +1,15 @@
-name: Bot Actu Ariege
+name: Bot Actu TV 09
 
 on:
   schedule:
-    # Toutes les 4 heures (à ajuster selon ton rythme souhaité)
-    - cron: "0 */4 * * *"
+    - cron: "0 */2 * * *"
   workflow_dispatch:
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout du repo
+      - name: Checkout du dépôt
         uses: actions/checkout@v4
 
       - name: Installer Python
@@ -19,13 +18,14 @@ jobs:
           python-version: "3.11"
 
       - name: Installer les dépendances
-        run: pip install -r requirements.txt
+        run: pip install feedparser requests beautifulsoup4
 
-      - name: Exécuter le bot
+      - name: Lancer le bot
         env:
           WP_URL: ${{ secrets.WP_URL }}
           WP_USER: ${{ secrets.WP_USER }}
           WP_APP_PASS: ${{ secrets.WP_APP_PASS }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
         run: python bot.py
