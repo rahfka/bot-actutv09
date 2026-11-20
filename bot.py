@@ -10,11 +10,12 @@ import requests
 WP_URL = os.environ["WP_URL"].rstrip("/")
 WP_USER = os.environ["WP_USER"]
 WP_APP_PASS = os.environ["WP_APP_PASS"]
-OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"]
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 
 WP_AUTH = (WP_USER, WP_APP_PASS)
-HEADERS_WP = {"User-Agent": "AriegeActuBot/1.1"}
+HEADERS_WP = {"User-Agent": "AriegeActuBot/1.2"}
 HEADERS_RSS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -44,7 +45,7 @@ RSS_SOURCES = [
 
 
 def normalize_text(text: str) -> str:
-    """Minuscules et suppression des accents pour les comparaisons de titres."""
+    """Minuscules et suppression des accents pour les comparaisons."""
     decomposed = unicodedata.normalize("NFD", text.lower())
     without_accents = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
     return re.sub(r"\s+", " ", without_accents).strip()
@@ -60,7 +61,7 @@ def clean_source_title(raw_title: str) -> str:
 
 
 def extract_json_object(raw_content: str) -> dict:
-    """Extrait un objet JSON de manière fiable même entouré de balises Markdown."""
+    """Extrait un objet JSON de manière fiable même entouré de fences Markdown."""
     if not raw_content or not isinstance(raw_content, str):
         raise ValueError("Réponse LLM vide ou non textuelle.")
 
@@ -85,6 +86,61 @@ def extract_json_object(raw_content: str) -> dict:
     raise ValueError("Impossible d'extraire un objet JSON valide depuis la réponse du modèle.")
 
 
+def call_llm_json(prompt: str) -> str:
+    """Appelle OpenRouter en priorité, puis Groq en secours si nécessaire."""
+    providers = []
+    if OPENROUTER_API_KEY:
+        providers.append({
+            "name": "OpenRouter",
+            "url": "https://openrouter.ai/api/v1/chat/completions",
+            "api_key": OPENROUTER_API_KEY,
+            "model": "openai/gpt-4o-mini",
+        })
+    if GROQ_API_KEY:
+        providers.append({
+            "name": "Groq",
+            "url": "https://api.groq.com/openai/v1/chat/completions",
+            "api_key": GROQ_API_KEY,
+            "model": "llama-3.3-70b-versatile",
+        })
+
+    if not providers:
+        raise RuntimeError("Aucune clé LLM configurée (OPENROUTER_API_KEY ou GROQ_API_KEY).")
+
+    last_error = None
+    for provider in providers:
+        try:
+            headers = {
+                "Authorization": f"Bearer {provider['api_key']}",
+                "Content-Type": "application/json",
+            }
+            payload = {
+                "model": provider["model"],
+                "messages": [{"role": "user", "content": prompt}],
+                "response_format": {"type": "json_object"},
+                "temperature": 0.7,
+            }
+            response = requests.post(
+                provider["url"],
+                headers=headers,
+                json=payload,
+                timeout=60,
+            )
+            response.raise_for_status()
+            data = response.json()
+            choices = data.get("choices") or []
+            if not choices:
+                raise ValueError(f"Réponse {provider['name']} sans choix : {data}")
+            content = choices[0].get("message", {}).get("content", "")
+            if content:
+                return content
+        except Exception as exc:
+            last_error = exc
+            print(f"    [Avertissement LLM {provider['name']}] Échec : {exc}")
+
+    raise RuntimeError(f"Tous les fournisseurs LLM ont échoué : {last_error}")
+
+
 def get_already_published_titles() -> list[str]:
     try:
         res = requests.get(
@@ -95,10 +151,11 @@ def get_already_published_titles() -> list[str]:
             timeout=15,
         )
         if res.status_code == 200:
-            posts = res.json()
             return [
-                normalize_text(BeautifulSoup(post.get("title", {}).get("rendered", ""), "html.parser").get_text())
-                for post in posts
+                normalize_text(
+                    BeautifulSoup(post.get("title", {}).get("rendered", ""), "html.parser").get_text()
+                )
+                for post in res.json()
                 if isinstance(post, dict)
             ]
         print(f"    [Avertissement WP Titres] Statut {res.status_code}")
@@ -108,7 +165,7 @@ def get_already_published_titles() -> list[str]:
 
 
 def get_recent_posts_for_internal_linking() -> list[dict]:
-    """Récupère les derniers articles publiés sur le site pour le maillage interne."""
+    """Récupère les derniers articles publiés pour le maillage interne."""
     try:
         res = requests.get(
             f"{WP_URL}/wp-json/wp/v2/posts",
@@ -118,13 +175,15 @@ def get_recent_posts_for_internal_linking() -> list[dict]:
             timeout=15,
         )
         if res.status_code == 200:
-            result = []
+            posts = []
             for p in res.json():
-                clean_p_title = BeautifulSoup(p.get("title", {}).get("rendered", ""), "html.parser").get_text().strip()
+                clean_title = BeautifulSoup(
+                    p.get("title", {}).get("rendered", ""), "html.parser"
+                ).get_text().strip()
                 link = p.get("link", "")
-                if clean_p_title and link:
-                    result.append({"title": clean_p_title, "link": link})
-            return result
+                if clean_title and link:
+                    posts.append({"title": clean_title, "link": link})
+            return posts
     except Exception as e:
         print(f"    [Erreur Maillage Interne] {e}")
     return []
@@ -192,7 +251,9 @@ def get_or_create_tag(tag_name: str) -> int | None:
 
 def rewrite_article_seo(title: str, summary: str, site_url: str, recent_posts: list[dict]) -> dict:
     if recent_posts:
-        posts_list_str = "\n".join([f'- Titre : "{p["title"]}" | Lien : {p["link"]}' for p in recent_posts])
+        posts_list_str = "\n".join(
+            [f'- Titre : "{p["title"]}" | Lien : {p["link"]}' for p in recent_posts]
+        )
         linking_instructions = f"""
     - MAILLAGE INTERNE EN CITATION & ITALIQUE OBLIGATOIRE : Insère obligatoirement dans le contenu HTML un bloc de citation <blockquote> avec le texte et le lien en ITALIQUE (balise <em>) mettant en avant un article connexe parmi cette liste :
     {posts_list_str}
@@ -233,38 +294,17 @@ def rewrite_article_seo(title: str, summary: str, site_url: str, recent_posts: l
       "nom_categorie": "Choisis obligatoirement parmi cette liste exacte : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
 
-    headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "model": "openai/gpt-4o-mini",
-        "messages": [{"role": "user", "content": prompt}],
-        "response_format": {"type": "json_object"},
-        "temperature": 0.7,
-    }
-
-    response = requests.post(
-        "https://openrouter.ai/api/v1/chat/completions",
-        headers=headers,
-        json=payload,
-        timeout=60,
-    )
-    response.raise_for_status()
-    data = response.json()
-
-    choices = data.get("choices") or []
-    if not choices:
-        raise ValueError(f"Réponse OpenRouter sans choix : {data}")
-
-    content_str = choices[0].get("message", {}).get("content", "")
+    content_str = call_llm_json(prompt)
     article = extract_json_object(content_str)
 
     if not article.get("titre_seo") or not article.get("contenu_html"):
         raise ValueError("Champs obligatoires manquants ('titre_seo' ou 'contenu_html').")
 
     article["titre_seo"] = str(article["titre_seo"]).strip()[:70]
-    article["slug_url"] = re.sub(r"[^a-z0-9-]+", "-", normalize_text(str(article.get("slug_url") or article["titre_seo"]))).strip("-")[:70] or "actu-ariege"
+    article["slug_url"] = (
+        re.sub(r"[^a-z0-9-]+", "-", normalize_text(str(article.get("slug_url") or article["titre_seo"]))).strip("-")[:70]
+        or "actu-ariege"
+    )
     article["meta_description"] = str(article.get("meta_description") or "").strip()[:160]
     article["mot_cle_photo"] = str(article.get("mot_cle_photo") or "pyrenees landscape").strip()
     article["nom_categorie"] = str(article.get("nom_categorie") or "Midi pyrénées").strip()
