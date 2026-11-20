@@ -1,458 +1,473 @@
+import json
 import os
 import re
-import json
-import time
-import calendar
-from collections import defaultdict
+import unicodedata
 
+from bs4 import BeautifulSoup
 import feedparser
 import requests
-from bs4 import BeautifulSoup
 
-WP_URL = os.environ["WP_URL"].strip().strip("[]").rstrip("/")
-WP_USER = os.environ["WP_USER"].strip()
-WP_APP_PASS = os.environ["WP_APP_PASS"].strip()
-GROQ_API_KEY = os.environ["GROQ_API_KEY"].strip()
-UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"].strip()
+WP_URL = os.environ["WP_URL"].rstrip("/")
+WP_USER = os.environ["WP_USER"]
+WP_APP_PASS = os.environ["WP_APP_PASS"]
+OPENROUTER_API_KEY = os.environ["OPENROUTER_API_KEY"]
+UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
 
-GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
-UNSPLASH_SEARCH_URL = "https://api.unsplash.com/search/photos"
-UNSPLASH_FALLBACK_URL = "https://images.unsplash.com/photo-1506744038136-46273834b3fb"
-
-MAX_ARTICLES_PER_CATEGORY = 1
-ENTRIES_PER_FEED = 2
-
-ALLOWED_CATEGORIES = ["Midi pyrénées", "Faits divers", "Société", "Monde", "Medias"]
-
-HEADERS_WP = {"User-Agent": "AriegeActuBot/1.0"}
-HEADERS_RSS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-
-GROQ_MODELS = [
-    "llama-3.3-70b-versatile",
-    "llama-3.1-8b-instant"
-]
-
-LOCAL_LOCATIONS = [
-    "Foix", "Pamiers", "Saint-Girons", "Lavelanet",
-    "Tarascon-sur-Ariège", "Tarascon", "Mazères", "Mazeres",
-    "Ax-les-Thermes", "Mirepoix", "Saverdun", "Plateau de Beille",
-    "Couserans", "Toulouse", "Blagnac", "Ariège"
-]
-
-RSS_SOURCES_BY_CATEGORY = {
-    "Midi pyrénées": [
-        "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-        "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-        "https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-        "https://news.google.com/rss/search?q=midi+pyrenees+actualite+when:24h&hl=fr&gl=FR&ceid=FR:fr"
-    ],
-    "Faits divers": [
-        "https://news.google.com/rss/search?q=faits+divers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-        "https://news.google.com/rss/search?q=(accident+OR+incendie+OR+gendarmerie+OR+tribunal)+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
-    ],
-    "Société": [
-        "https://news.google.com/rss/search?q=(societe+OR+emploi+OR+ecole+OR+hopital)+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-        "https://news.google.com/rss/search?q=(environnement+OR+montagne+OR+patrimoine)+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr"
-    ],
-    "Monde": [
-        "https://news.google.com/rss/search?q=actualite+internationale+when:24h&hl=fr&gl=FR&ceid=FR:fr"
-    ],
-    "Medias": [
-        "https://news.google.com/rss/search?q=(media+OR+television+OR+radio+OR+presse)+occitanie+when:24h&hl=fr&gl=FR&ceid=FR:fr"
-    ]
+WP_AUTH = (WP_USER, WP_APP_PASS)
+HEADERS_WP = {"User-Agent": "AriegeActuBot/1.1"}
+HEADERS_RSS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    )
 }
 
-CACHED_WORKING_MODEL = None
+ALLOWED_CATEGORIES = [
+    "Midi pyrénées",
+    "Faits divers",
+    "Société",
+    "Monde",
+    "Medias",
+]
+
+RSS_SOURCES = [
+    "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Saint-Girons+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Lavelanet+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Tarascon-sur-Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Mazeres+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Ax-les-Thermes+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=tourisme+ariege+pyrenees+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+]
 
 
-def clean_source_title(raw_title):
-    for sep in [" - ", " | ", " – "]:
-        if sep in raw_title:
-            raw_title = raw_title.rsplit(sep, 1)[0]
-    return raw_title.strip()
+def normalize_text(text: str) -> str:
+    """Minuscules et suppression des accents pour les comparaisons de titres."""
+    decomposed = unicodedata.normalize("NFD", text.lower())
+    without_accents = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    return re.sub(r"\s+", " ", without_accents).strip()
 
 
-def sort_entries_by_recency(entries):
-    def ts(entry):
-        parsed = entry.get("published_parsed") or entry.get("updated_parsed")
-        if parsed:
-            try:
-                return calendar.timegm(parsed)
-            except Exception:
-                return 0
-        return 0
-    return sorted(entries, key=ts, reverse=True)
+def clean_source_title(raw_title: str) -> str:
+    """Supprime le nom du média source après le dernier séparateur."""
+    title = BeautifulSoup(raw_title or "", "html.parser").get_text().strip()
+    for separator in [" - ", " | ", " – ", " — "]:
+        if separator in title:
+            title = title.rsplit(separator, 1)[0]
+    return title.strip()
 
 
-def get_already_published_titles():
+def extract_json_object(raw_content: str) -> dict:
+    """Extrait un objet JSON de manière fiable même entouré de balises Markdown."""
+    if not raw_content or not isinstance(raw_content, str):
+        raise ValueError("Réponse LLM vide ou non textuelle.")
+
+    cleaned = raw_content.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+
+    start_idx = cleaned.find("{")
+    if start_idx != -1:
+        decoder = json.JSONDecoder()
+        parsed, _ = decoder.raw_decode(cleaned[start_idx:])
+        if isinstance(parsed, dict):
+            return parsed
+
+    raise ValueError("Impossible d'extraire un objet JSON valide depuis la réponse du modèle.")
+
+
+def get_already_published_titles() -> list[str]:
     try:
         res = requests.get(
-            f"{WP_URL}/wp-json/wp/v2/posts?per_page=100&status=any",
-            auth=(WP_USER, WP_APP_PASS),
+            f"{WP_URL}/wp-json/wp/v2/posts",
+            params={"per_page": 100, "status": "any"},
+            auth=WP_AUTH,
             headers=HEADERS_WP,
-            timeout=15
+            timeout=15,
         )
         if res.status_code == 200:
-            return [p["title"]["rendered"].lower() for p in res.json()]
+            posts = res.json()
+            return [
+                normalize_text(BeautifulSoup(post.get("title", {}).get("rendered", ""), "html.parser").get_text())
+                for post in posts
+                if isinstance(post, dict)
+            ]
+        print(f"    [Avertissement WP Titres] Statut {res.status_code}")
     except Exception as e:
-        print(f"    [Erreur Titres] {e}")
+        print(f"    [Erreur WP Titres] {e}")
     return []
 
 
-def is_already_published(clean_title, existing_titles):
-    title_lower = clean_title.lower().strip()
-    if any(title_lower == ex for ex in existing_titles):
-        return True
-    stop_words = {"ariège", "ariege", "dans", "pour", "avec", "sans", "plus", "entre", "après", "avant", "cette", "leurs"}
-    sig_words = [
-        re.sub(r"[^\w]", "", w)
-        for w in title_lower.split()
-        if len(re.sub(r"[^\w]", "", w)) >= 5 and re.sub(r"[^\w]", "", w) not in stop_words
-    ]
-    if len(sig_words) >= 2:
-        for ex in existing_titles:
-            if sum(1 for w in sig_words[:4] if w in ex) >= min(3, len(sig_words)):
-                return True
-    return False
-
-
-def get_recent_posts_for_internal_linking():
+def get_recent_posts_for_internal_linking() -> list[dict]:
+    """Récupère les derniers articles publiés sur le site pour le maillage interne."""
     try:
         res = requests.get(
-            f"{WP_URL}/wp-json/wp/v2/posts?per_page=5&status=publish",
-            auth=(WP_USER, WP_APP_PASS),
+            f"{WP_URL}/wp-json/wp/v2/posts",
+            params={"per_page": 5, "status": "publish"},
+            auth=WP_AUTH,
             headers=HEADERS_WP,
-            timeout=15
+            timeout=15,
         )
         if res.status_code == 200:
-            return [{"title": p["title"]["rendered"], "link": p["link"]} for p in res.json()]
+            result = []
+            for p in res.json():
+                clean_p_title = BeautifulSoup(p.get("title", {}).get("rendered", ""), "html.parser").get_text().strip()
+                link = p.get("link", "")
+                if clean_p_title and link:
+                    result.append({"title": clean_p_title, "link": link})
+            return result
     except Exception as e:
-        print(f"    [Erreur Maillage] {e}")
+        print(f"    [Erreur Maillage Interne] {e}")
     return []
 
 
-def get_or_create_taxonomy(endpoint, name):
+def get_or_create_category(category_name: str) -> int:
+    chosen = category_name if category_name in ALLOWED_CATEGORIES else "Midi pyrénées"
     try:
         res = requests.get(
-            f"{WP_URL}/wp-json/wp/v2/{endpoint}",
-            params={"search": name},
-            auth=(WP_USER, WP_APP_PASS),
+            f"{WP_URL}/wp-json/wp/v2/categories",
+            params={"search": chosen, "per_page": 20},
+            auth=WP_AUTH,
             headers=HEADERS_WP,
-            timeout=15
+            timeout=15,
         )
         if res.status_code == 200:
-            for item in res.json():
-                if item["name"].lower() == name.lower():
-                    return item["id"]
+            for cat in res.json():
+                if normalize_text(cat.get("name", "")) == normalize_text(chosen):
+                    return cat["id"]
+
         create_res = requests.post(
-            f"{WP_URL}/wp-json/wp/v2/{endpoint}",
-            json={"name": name},
-            auth=(WP_USER, WP_APP_PASS),
+            f"{WP_URL}/wp-json/wp/v2/categories",
+            json={"name": chosen},
+            auth=WP_AUTH,
             headers=HEADERS_WP,
-            timeout=15
+            timeout=15,
         )
         if create_res.status_code == 201:
             return create_res.json()["id"]
     except Exception as e:
-        print(f"    [Erreur {endpoint}] {e}")
-    return 1 if endpoint == "categories" else None
+        print(f"    [Erreur Catégorie] {e}")
+    return 1
 
 
-def detect_locations(text):
-    plain = BeautifulSoup(text, "html.parser").get_text(" ")
-    found = []
-    for loc in LOCAL_LOCATIONS:
-        if re.search(r"\b" + re.escape(loc) + r"\b", plain, re.IGNORECASE):
-            norm = "Mazères" if loc.lower() == "mazeres" else loc
-            if norm not in found:
-                found.append(norm)
-    return found
-
-
-def parse_json_safely(raw_text):
-    cleaned = (raw_text or "").strip()
-    if not cleaned:
-        raise ValueError("Réponse vide (0 caractère)")
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.DOTALL).strip()
-    start, end = cleaned.find("{"), cleaned.rfind("}")
-    if start != -1 and end != -1 and end > start:
-        cleaned = cleaned[start:end + 1]
+def get_or_create_tag(tag_name: str) -> int | None:
+    cleaned_tag = tag_name.strip()
+    if not cleaned_tag:
+        return None
     try:
-        return json.loads(cleaned)
-    except json.JSONDecodeError:
-        return json.loads(re.sub(r"(?<!\\)\r?\n", "\\n", cleaned))
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/tags",
+            params={"search": cleaned_tag, "per_page": 20},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=15,
+        )
+        if res.status_code == 200:
+            for tag in res.json():
+                if normalize_text(tag.get("name", "")) == normalize_text(cleaned_tag):
+                    return tag["id"]
+
+        create_res = requests.post(
+            f"{WP_URL}/wp-json/wp/v2/tags",
+            json={"name": cleaned_tag},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=15,
+        )
+        if create_res.status_code == 201:
+            return create_res.json()["id"]
+    except Exception as e:
+        print(f"    [Erreur Tag '{cleaned_tag}'] {e}")
+    return None
 
 
-def rewrite_article_seo(title, summary, site_url, recent_posts, target_category):
-    global CACHED_WORKING_MODEL
-
+def rewrite_article_seo(title: str, summary: str, site_url: str, recent_posts: list[dict]) -> dict:
     if recent_posts:
-        posts_str = "\n".join([f'- Titre : "{p["title"]}" | Lien : {p["link"]}' for p in recent_posts])
-        linking = f"""
-    - MAILLAGE INTERNE EN CITATION & ITALIQUE OBLIGATOIRE : Insère dans le corps HTML un bloc <blockquote> avec texte et lien en italique <em> :
-    {posts_str}
-    Format : <blockquote style="font-size: 18px;"><em>À lire aussi : <a href="URL_DE_L_ARTICLE">Titre exact de l'article</a></em></blockquote>
+        posts_list_str = "\n".join([f'- Titre : "{p["title"]}" | Lien : {p["link"]}' for p in recent_posts])
+        linking_instructions = f"""
+    - MAILLAGE INTERNE EN CITATION & ITALIQUE OBLIGATOIRE : Insère obligatoirement dans le contenu HTML un bloc de citation <blockquote> avec le texte et le lien en ITALIQUE (balise <em>) mettant en avant un article connexe parmi cette liste :
+    {posts_list_str}
+    Exemple exact de format attendu : <blockquote style="font-size: 18px;"><em>À lire aussi : <a href="URL_DE_L_ARTICLE">Titre exact de l'article</a></em></blockquote>
     """
     else:
-        linking = f"""
-    - MAILLAGE INTERNE EN CITATION & ITALIQUE OBLIGATOIRE : Insère <blockquote style="font-size: 18px;"><em>À lire aussi : <a href="{site_url}">Toute l'actualité sur Actu TV 09</a></em></blockquote>.
+        linking_instructions = f"""
+    - MAILLAGE INTERNE EN CITATION & ITALIQUE OBLIGATOIRE : Insère un bloc de citation <blockquote style="font-size: 18px;"><em>À lire aussi : <a href="{site_url}">Toute l'actualité sur Actu TV 09</a></em></blockquote>.
     """
 
     prompt = f"""
-    Tu es journaliste d'investigation et d'actualité locale en Ariège (09) et Midi-Pyrénées pour Actu TV 09.
+    Tu es un journaliste d'investigation et d'actualité locale chevronné en Ariège (09) pour le média Actu TV 09.
+    À partir de cette information de base :
     Titre : {title}
     Résumé : {summary}
 
-    Rédige un article original, détaillé et rigoureux de 500 à 800 mots, sans plagiat ni répétition abusive.
+    Rédige un article d'actualité extrêmement détaillé, fouillé, rigoureux et original, sans aucun plagiat.
 
-    Règles strictes :
-    - Ne cite jamais le nom d'un autre média ou journal concurrent.
-    - Chapô en gras et 18px : <p style="font-size: 18px; line-height: 1.6;"><strong>Résumé détaillé de l'événement.</strong></p>
-    - Liste "L'ESSENTIEL" juste après le chapô : <ul style="font-size: 18px; line-height: 1.6;"><li>Point 1</li><li>Point 2</li><li>Point 3</li><li>Point 4</li></ul>
-    - Au moins deux sous-titres <h2>. Place le marqueur exact [IMAGE_2] juste après le premier <h2>.
-    - Encadré pratique : <div style="background: #f4f6f8; border-left: 4px solid #0073aa; padding: 15px; margin: 20px 0; font-size: 18px;"><strong>Point pratique / Météo & Circulation en Ariège :</strong> [Détails pratiques]</div>
-    - Tous les paragraphes du corps : <p style="font-size: 18px; line-height: 1.6;">
-    - À la fin du HTML : <script type="application/ld+json">{{"@context": "[https://schema.org](https://schema.org)", "@type": "NewsArticle", "headline": "TITRE_ARTICLE", "description": "META_DESCRIPTION"}}</script>
-    - Longueur : entre 500 et 800 mots.
-    {linking}
+    Règles de précision et de profondeur journalistique :
+    - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent (pas de mention de La Dépêche, Actu.fr, Gazette, etc.).
+    - RICHESSE D'INFORMATION : Fournis un maximum de précisions contextuelles. Intègre des détails géographiques précis (communes, vallées, axes routiers concernés), les enjeux socio-économiques, les réactions des acteurs locaux (élus, associations, habitants ou services de l'État), et les aspects pratiques ou historiques en lien avec le sujet.
+    - CHAPÔ (INTRODUCTION) : Commence obligatoirement l'article par un paragraphe de chapô en GRAS et en taille 18px (<p style="font-size: 18px; line-height: 1.6;"><strong>Résumé percutant et détaillé de l'événement.</strong></p>).
+    - POINTS CLÉS ("L'ESSENTIEL") : Juste après le chapô, insère obligatoirement une liste à puces de 4 points précis résumant les faits majeurs : <ul style="font-size: 18px; line-height: 1.6;"><li>Point 1</li><li>Point 2</li><li>Point 3</li><li>Point 4</li></ul>.
+    - STRUCTURE : Utilise au moins DEUX sous-titres <h2> pertinents au fil du texte pour structurer les différentes dimensions de l'information (par exemple : un sur le contexte/les faits, et un sur les enjeux/conséquences).
+    - TAILLE DE TEXTE : Tous les paragraphes du corps de texte doivent obligatoirement utiliser la balise <p style="font-size: 18px; line-height: 1.6;">.
+    - APPEL À L'ENGAGEMENT : Termine par une invitation aux Ariégeois à réagir.
+    - LONGUEUR : Vise un article dense et complet de **500 à 650 mots**.
 
-    Réponds UNIQUEMENT avec un objet JSON strict :
-    {{
-      "titre_seo": "Titre percutant de 45 à 60 caractères max",
+    {linking_instructions}
+
+    - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
+      "titre_seo": "Titre percutant de 45 caractères maximum pour respecter SureRank",
       "slug_url": "url-courte",
-      "meta_description": "Extrait SEO de 145 à 155 caractères",
-      "mots_cles_seo": ["Ariège", "Actualité locale", "Sujet principal"],
-      "contenu_html": "HTML complet",
-      "mot_cle_photo": "2 mots-clés en anglais",
-      "mot_cle_photo_2": "2 mots-clés en anglais",
-      "nom_categorie": "{target_category}"
-    }}
+      "meta_description": "Extrait SEO accrocheur de 145 à 155 caractères maximum résumant l'article pour Google",
+      "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville", "Sujet principal"],
+      "contenu_html": "Corps complet et détaillé de l'article en HTML respectant toutes les consignes (chapô, liste ul à 4 points, plusieurs h2, paragraphes 18px, blockquote italique)",
+      "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
+      "nom_categorie": "Choisis obligatoirement parmi cette liste exacte : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
 
     headers = {
-        "Authorization": f"Bearer {GROQ_API_KEY}",
-        "Content-Type": "application/json"
+        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": "openai/gpt-4o-mini",
+        "messages": [{"role": "user", "content": prompt}],
+        "response_format": {"type": "json_object"},
+        "temperature": 0.7,
     }
 
-    candidates = []
-    if CACHED_WORKING_MODEL:
-        candidates.append(CACHED_WORKING_MODEL)
-    for m in GROQ_MODELS:
-        if m not in candidates:
-            candidates.append(m)
+    response = requests.post(
+        "https://openrouter.ai/api/v1/chat/completions",
+        headers=headers,
+        json=payload,
+        timeout=60,
+    )
+    response.raise_for_status()
+    data = response.json()
 
-    last_error = ""
-    for model_name in candidates:
-        try:
-            res = requests.post(
-                GROQ_CHAT_URL,
-                headers=headers,
-                json={
-                    "model": model_name,
-                    "max_tokens": 2500,
-                    "temperature": 0.6,
-                    "response_format": {"type": "json_object"},
-                    "messages": [
-                        {"role": "system", "content": "Tu réponds uniquement en JSON valide, sans texte autour."},
-                        {"role": "user", "content": prompt}
-                    ]
-                },
-                timeout=45
-            )
-        except Exception as e:
-            last_error = f"Réseau {model_name}: {e}"
-            continue
+    choices = data.get("choices") or []
+    if not choices:
+        raise ValueError(f"Réponse OpenRouter sans choix : {data}")
 
-        if res.status_code == 200:
-            try:
-                content = (res.json()["choices"][0]["message"]["content"] or "").strip()
-                parsed = parse_json_safely(content)
-                CACHED_WORKING_MODEL = model_name
-                print(f"    [Modèle Groq actif] {model_name}")
-                return parsed
-            except Exception as e:
-                last_error = f"Réponse invalide {model_name}: {e}"
-                if CACHED_WORKING_MODEL == model_name:
-                    CACHED_WORKING_MODEL = None
-                continue
-        elif res.status_code == 429:
-            last_error = f"HTTP 429 (limite atteinte) {model_name}"
-            if CACHED_WORKING_MODEL == model_name:
-                CACHED_WORKING_MODEL = None
-            time.sleep(3)
-            continue
-        elif res.status_code in (400, 404, 502, 503):
-            last_error = f"HTTP {res.status_code} {model_name}"
-            if CACHED_WORKING_MODEL == model_name:
-                CACHED_WORKING_MODEL = None
-            continue
-        else:
-            raise RuntimeError(f"Groq HTTP {res.status_code} ({model_name}) : {res.text[:250]}")
+    content_str = choices[0].get("message", {}).get("content", "")
+    article = extract_json_object(content_str)
 
-    raise RuntimeError(f"Aucun modèle Groq disponible ({last_error})")
+    if not article.get("titre_seo") or not article.get("contenu_html"):
+        raise ValueError("Champs obligatoires manquants ('titre_seo' ou 'contenu_html').")
+
+    article["titre_seo"] = str(article["titre_seo"]).strip()[:70]
+    article["slug_url"] = re.sub(r"[^a-z0-9-]+", "-", normalize_text(str(article.get("slug_url") or article["titre_seo"]))).strip("-")[:70] or "actu-ariege"
+    article["meta_description"] = str(article.get("meta_description") or "").strip()[:160]
+    article["mot_cle_photo"] = str(article.get("mot_cle_photo") or "pyrenees landscape").strip()
+    article["nom_categorie"] = str(article.get("nom_categorie") or "Midi pyrénées").strip()
+
+    tags = article.get("mots_cles_seo")
+    if not isinstance(tags, list) or not tags:
+        article["mots_cles_seo"] = ["Ariège", "Actualité locale"]
+
+    return article
 
 
-def upload_unsplash_image(keyword, alt_description):
-    for kw in [keyword, "pyrenees landscape", "mountains nature"]:
-        if not kw:
-            continue
+def upload_unsplash_image(keyword: str, alt_description: str) -> int | None:
+    search_url = "https://api.unsplash.com/search/photos"
+    keywords_to_try = [kw for kw in [keyword, "pyrenees landscape", "french countryside"] if kw]
+
+    photo = None
+    for kw in keywords_to_try:
         try:
             res = requests.get(
-                UNSPLASH_SEARCH_URL,
-                params={"query": kw, "per_page": 1, "orientation": "landscape", "client_id": UNSPLASH_ACCESS_KEY},
-                timeout=15
-            ).json()
-            if res.get("results"):
-                photo = res["results"][0]
-                img_url = photo["urls"]["regular"]
-                photographer = photo["user"]["name"]
-                photographer_url = photo["user"]["links"]["html"]
-                try:
-                    requests.get(photo["links"]["download_location"], params={"client_id": UNSPLASH_ACCESS_KEY}, timeout=10)
-                except Exception:
-                    pass
+                search_url,
+                params={
+                    "query": kw,
+                    "per_page": 1,
+                    "orientation": "landscape",
+                    "client_id": UNSPLASH_ACCESS_KEY,
+                },
+                timeout=15,
+            )
+            res.raise_for_status()
+            results = res.json().get("results") or []
+            if results:
+                photo = results[0]
                 break
-        except Exception:
-            continue
-    else:
-        img_url = UNSPLASH_FALLBACK_URL
-        photographer = "Unsplash"
-        photographer_url = "https://unsplash.com"
+        except Exception as e:
+            print(f"    [Avertissement Unsplash '{kw}'] {e}")
+
+    if not photo:
+        return None
+
+    img_url = photo.get("urls", {}).get("regular")
+    if not img_url:
+        return None
+
+    photographer = photo.get("user", {}).get("name", "Unsplash")
+    photographer_url = photo.get("user", {}).get("links", {}).get("html", "https://unsplash.com")
+    download_location = photo.get("links", {}).get("download_location")
+
+    if download_location:
+        try:
+            requests.get(
+                download_location,
+                params={"client_id": UNSPLASH_ACCESS_KEY},
+                timeout=10,
+            )
+        except Exception as e:
+            print(f"    [Avertissement Unsplash download tracking] {e}")
 
     try:
-        img_data = requests.get(img_url, timeout=20).content
+        img_resp = requests.get(img_url, timeout=20)
+        img_resp.raise_for_status()
+        img_data = img_resp.content
+    except Exception as e:
+        print(f"    [Erreur téléchargement image Unsplash] {e}")
+        return None
+
+    wp_media_headers = {
+        **HEADERS_WP,
+        "Content-Disposition": "attachment; filename=actu-ariege.jpg",
+        "Content-Type": "image/jpeg",
+    }
+    try:
         media_res = requests.post(
             f"{WP_URL}/wp-json/wp/v2/media",
-            headers={**HEADERS_WP, "Content-Disposition": "attachment; filename=actu-ariege.jpg", "Content-Type": "image/jpeg"},
+            headers=wp_media_headers,
             data=img_data,
-            auth=(WP_USER, WP_APP_PASS),
-            timeout=25
+            auth=WP_AUTH,
+            timeout=30,
         )
         if media_res.status_code == 201:
             media_id = media_res.json()["id"]
-            caption = f'Photo : <a href="{photographer_url}?utm_source=ariege_actu&utm_medium=referral" target="_blank" rel="noopener">{photographer}</a> / Unsplash'
+            caption = (
+                f'Photo : <a href="{photographer_url}?utm_source=ariege_actu&utm_medium=referral" '
+                f'target="_blank" rel="noopener">{photographer}</a> / Unsplash'
+            )
             requests.post(
                 f"{WP_URL}/wp-json/wp/v2/media/{media_id}",
                 json={"alt_text": alt_description, "caption": caption},
-                auth=(WP_USER, WP_APP_PASS),
+                auth=WP_AUTH,
                 headers=HEADERS_WP,
-                timeout=15
+                timeout=15,
             )
-            return media_id, img_url
+            return media_id
+        print(f"    [Erreur Upload Média WP {media_res.status_code}] {media_res.text[:200]}")
     except Exception as e:
-        print(f"    [Erreur Image] {e}")
-    return None, None
+        print(f"    [Erreur Upload Média WP] {e}")
+    return None
 
 
-def run():
+def is_already_published(clean_title: str, existing_titles: list[str]) -> bool:
+    norm_title = normalize_text(clean_title)
+    if not norm_title:
+        return False
+    if norm_title in existing_titles:
+        return True
+
+    significant_words = [
+        w for w in norm_title.split() if len(w) >= 5 and w != "ariege"
+    ]
+    if significant_words:
+        existing_corpus = " ".join(existing_titles)
+        if all(w in existing_corpus for w in significant_words[:3]):
+            return True
+    return False
+
+
+def run() -> None:
     existing_titles = get_already_published_titles()
     recent_posts = get_recent_posts_for_internal_linking()
-    published_per_category = defaultdict(int)
     articles_created = 0
+    stop_execution = False
 
-    for category_name in ALLOWED_CATEGORIES:
-        if published_per_category[category_name] >= MAX_ARTICLES_PER_CATEGORY:
+    for rss_url in RSS_SOURCES:
+        if stop_execution:
+            break
+
+        print(f"Lecture du flux : {rss_url}")
+        try:
+            resp = requests.get(rss_url, headers=HEADERS_RSS, timeout=15)
+            resp.raise_for_status()
+            feed = feedparser.parse(resp.content)
+        except Exception as e:
+            print(f"Erreur lecture flux : {e}")
             continue
 
-        print(f"\n=== Veille : {category_name} ===")
-        candidates = []
-        for rss_url in RSS_SOURCES_BY_CATEGORY.get(category_name, []):
-            try:
-                resp = requests.get(rss_url, headers=HEADERS_RSS, timeout=15)
-                feed = feedparser.parse(resp.content)
-                candidates.extend(feed.entries[:ENTRIES_PER_FEED])
-            except Exception as e:
-                print(f"    [Erreur flux] {e}")
+        print(f" -> {len(feed.entries)} articles trouvés")
 
-        seen = set()
-        published_in_cat = False
-
-        for entry in sort_entries_by_recency(candidates):
-            clean_title = clean_source_title(entry.title)
-            key = clean_title.lower()
-            if key in seen:
+        for entry in feed.entries[:2]:
+            clean_title = clean_source_title(entry.get("title", ""))
+            if not clean_title:
                 continue
-            seen.add(key)
 
             if is_already_published(clean_title, existing_titles):
-                print(f"    [Déjà publié] {clean_title}")
+                print(f"    [Ignoré - déjà publié] {clean_title}")
                 continue
 
             summary_raw = entry.get("summary", entry.get("description", clean_title))
             clean_summary = BeautifulSoup(summary_raw, "html.parser").get_text().strip() or clean_title
 
-            print(f"    [Nouveau -> Rédaction] {clean_title}")
+            print(f"    [Rédaction Approfondie] {clean_title}")
             try:
-                article = rewrite_article_seo(clean_title, clean_summary, WP_URL, recent_posts, category_name)
-                cat_id = get_or_create_taxonomy("categories", category_name)
+                article = rewrite_article_seo(clean_title, clean_summary, WP_URL, recent_posts)
+                cat_id = get_or_create_category(article["nom_categorie"])
 
                 tag_ids = []
-                tags_list = article.get("mots_cles_seo", ["Ariège", "Actualité locale"])
-                for t in (tags_list if isinstance(tags_list, list) else ["Ariège"]):
-                    if isinstance(t, str) and t.strip():
-                        tid = get_or_create_taxonomy("tags", t.strip())
-                        if tid and tid not in tag_ids:
-                            tag_ids.append(tid)
+                for t_name in article["mots_cles_seo"]:
+                    if isinstance(t_name, str):
+                        t_id = get_or_create_tag(t_name)
+                        if t_id and t_id not in tag_ids:
+                            tag_ids.append(t_id)
 
-                content_html = article.get("contenu_html", "")
-                for loc in detect_locations(content_html + " " + clean_title)[:3]:
-                    lid = get_or_create_taxonomy("tags", loc)
-                    if lid and lid not in tag_ids:
-                        tag_ids.append(lid)
+                media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
+                focus_keyword = next(
+                    (t.strip() for t in article["mots_cles_seo"] if isinstance(t, str) and t.strip()),
+                    "Ariège",
+                )
 
-                media_id, _ = upload_unsplash_image(article.get("mot_cle_photo", "pyrenees landscape"), article.get("titre_seo", clean_title))
-                _, image_url_2 = upload_unsplash_image(article.get("mot_cle_photo_2", "pyrenees nature"), article.get("titre_seo", clean_title))
+                post_data = {
+                    "title": article["titre_seo"],
+                    "slug": article["slug_url"],
+                    "excerpt": article["meta_description"],
+                    "content": article["contenu_html"],
+                    "status": "publish",
+                    "categories": [cat_id],
+                    "tags": tag_ids,
+                    "meta": {
+                        "_surerank_keyword": focus_keyword,
+                        "surerank_keyword": focus_keyword,
+                        "focus_keyword": focus_keyword,
+                    },
+                }
+                if media_id is not None:
+                    post_data["featured_media"] = media_id
 
-                titre_final = article.get("titre_seo") or clean_title
-                if image_url_2 and "[IMAGE_2]" in content_html:
-                    img_html = f'<figure style="margin: 25px 0;"><img src="{image_url_2}" alt="{titre_final}" style="width: 100%; border-radius: 8px;" /><figcaption style="font-size: 14px; text-align: center; color: #666; margin-top: 5px;">Illustration thématique - Actu TV 09</figcaption></figure>'
-                    content_html = content_html.replace("[IMAGE_2]", img_html)
-
-                focus_kw = tags_list[0] if tags_list else "Ariège"
                 res = requests.post(
                     f"{WP_URL}/wp-json/wp/v2/posts",
-                    json={
-                        "title": titre_final,
-                        "slug": article.get("slug_url", "actu-ariege"),
-                        "excerpt": article.get("meta_description", ""),
-                        "content": content_html,
-                        "status": "publish",
-                        "featured_media": media_id,
-                        "categories": [cat_id],
-                        "tags": tag_ids,
-                        "meta": {
-                            "_surerank_keyword": focus_kw,
-                            "surerank_keyword": focus_kw,
-                            "focus_keyword": focus_kw
-                        }
-                    },
-                    auth=(WP_USER, WP_APP_PASS),
+                    json=post_data,
+                    auth=WP_AUTH,
                     headers=HEADERS_WP,
-                    timeout=20
+                    timeout=20,
                 )
 
                 if res.status_code == 201:
-                    created = res.json()
-                    published_per_category[category_name] += 1
                     articles_created += 1
-                    existing_titles.extend([titre_final.lower(), key])
-                    if "link" in created:
-                        recent_posts = [{"title": titre_final, "link": created["link"]}] + recent_posts[:4]
-                    print(f"    [SUCCÈS #{articles_created} | {category_name}] {titre_final}")
-                    published_in_cat = True
-                    time.sleep(3)
+                    existing_titles.append(normalize_text(article["titre_seo"]))
+                    print(f"    [SUCCÈS - ARTICLE APPROFONDI] Article publié : {article['titre_seo']}")
                 else:
-                    print(f"    [ERREUR WP {res.status_code}] {res.text[:200]}")
-                break
+                    print(f"    [ERREUR WP {res.status_code}] : {res.text[:300]}")
             except Exception as e:
-                print(f"    [ERREUR TRAITEMENT] {e}")
+                print(f"    [ERREUR TRAITEMENT] : {e}")
+
+            if articles_created >= 2:
+                stop_execution = True
                 break
-
-        if not published_in_cat:
-            print(f"    [Rien de nouveau] Aucun article publié pour '{category_name}'.")
-
-    print(f"\nCycle terminé : {articles_created} article(s) publié(s).")
 
 
 if __name__ == "__main__":
