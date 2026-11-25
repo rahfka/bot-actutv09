@@ -2,6 +2,7 @@ import json
 import os
 import re
 import unicodedata
+from urllib.parse import parse_qs, unquote, urlparse
 
 from bs4 import BeautifulSoup
 import feedparser
@@ -12,10 +13,10 @@ WP_USER = os.environ["WP_USER"]
 WP_APP_PASS = os.environ["WP_APP_PASS"]
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
-UNSPLASH_ACCESS_KEY = os.environ["UNSPLASH_ACCESS_KEY"]
+UNSPLASH_ACCESS_KEY = os.environ.get("UNSPLASH_ACCESS_KEY", "").strip()
 
 WP_AUTH = (WP_USER, WP_APP_PASS)
-HEADERS_WP = {"User-Agent": "AriegeActuBot/1.2"}
+HEADERS_WP = {"User-Agent": "ActuTV09Bot/1.3"}
 HEADERS_RSS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -42,6 +43,60 @@ RSS_SOURCES = [
     "https://news.google.com/rss/search?q=Ax-les-Thermes+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=tourisme+ariege+pyrenees+when:24h&hl=fr&gl=FR&ceid=FR:fr",
 ]
+
+HIGH_IMPORTANCE_KEYWORDS = {
+    "budget": 3,
+    "conseil departemental": 4,
+    "conseil municipal": 3,
+    "prefecture": 4,
+    "prefet": 4,
+    "hopital": 4,
+    "sante": 3,
+    "emploi": 3,
+    "entreprise": 3,
+    "usine": 4,
+    "economie": 3,
+    "investissement": 4,
+    "projet": 2,
+    "travaux": 3,
+    "route": 3,
+    "rn20": 4,
+    "tunnel": 4,
+    "sncf": 3,
+    "train": 3,
+    "agriculture": 3,
+    "elevage": 3,
+    "secheresse": 4,
+    "inondation": 4,
+    "alerte": 3,
+    "justice": 3,
+    "tribunal": 3,
+    "election": 4,
+    "maire": 3,
+    "depute": 3,
+    "senateur": 3,
+    "education": 3,
+    "college": 2,
+    "lycee": 2,
+    "energie": 3,
+    "hydroelectricite": 3,
+    "station": 2,
+    "ski": 2,
+}
+
+LOW_IMPORTANCE_KEYWORDS = {
+    "horoscope": -5,
+    "loto": -5,
+    "euromillions": -5,
+    "programme tv": -5,
+    "necrologie": -3,
+    "obseques": -3,
+    "chien perdu": -4,
+    "chat perdu": -4,
+    "vide-grenier": -2,
+    "brocante": -2,
+    "quiz": -4,
+}
 
 
 def normalize_text(text: str) -> str:
@@ -118,13 +173,13 @@ def call_llm_json(prompt: str) -> str:
                 "model": provider["model"],
                 "messages": [{"role": "user", "content": prompt}],
                 "response_format": {"type": "json_object"},
-                "temperature": 0.7,
+                "temperature": 0.55,
             }
             response = requests.post(
                 provider["url"],
                 headers=headers,
                 json=payload,
-                timeout=60,
+                timeout=75,
             )
             response.raise_for_status()
             data = response.json()
@@ -139,6 +194,72 @@ def call_llm_json(prompt: str) -> str:
             print(f"    [Avertissement LLM {provider['name']}] Échec : {exc}")
 
     raise RuntimeError(f"Tous les fournisseurs LLM ont échoué : {last_error}")
+
+
+def resolve_candidate_url(raw_link: str) -> str:
+    """Tente d'extraire une URL directe si un paramètre de redirection est présent."""
+    if not raw_link:
+        return ""
+    parsed = urlparse(raw_link)
+    qs = parse_qs(parsed.query)
+    for key in ("url", "u", "q"):
+        if key in qs and qs[key]:
+            candidate = unquote(qs[key][0])
+            if candidate.startswith("http"):
+                return candidate
+    return raw_link
+
+
+def fetch_article_context(link: str, fallback_summary: str) -> str:
+    """Récupère un extrait de texte de la page source pour enrichir le contexte factuel."""
+    target_url = resolve_candidate_url(link)
+    if not target_url or "news.google.com" in target_url:
+        return fallback_summary
+
+    try:
+        resp = requests.get(target_url, headers=HEADERS_RSS, timeout=12)
+        resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
+
+        for tag in soup(["script", "style", "nav", "header", "footer", "aside", "noscript", "form"]):
+            tag.decompose()
+
+        container = soup.find("article") or soup.find("main") or soup.body
+        if not container:
+            return fallback_summary
+
+        paragraphs = [
+            re.sub(r"\s+", " ", p.get_text(" ", strip=True)).strip()
+            for p in container.find_all("p")
+        ]
+        meaningful = [p for p in paragraphs if len(p) >= 45]
+        if not meaningful:
+            return fallback_summary
+
+        extracted = "\n".join(meaningful[:12])[:3500]
+        return f"{fallback_summary}\n\nExtrait du contexte source :\n{extracted}".strip()
+    except Exception:
+        return fallback_summary
+
+
+def score_entry_importance(title: str, summary: str) -> int:
+    """Attribue un score d'importance éditoriale pour prioriser les sujets majeurs."""
+    norm = normalize_text(f"{title} {summary}")
+    score = 0
+
+    for kw, pts in HIGH_IMPORTANCE_KEYWORDS.items():
+        if kw in norm:
+            score += pts
+
+    for kw, pts in LOW_IMPORTANCE_KEYWORDS.items():
+        if kw in norm:
+            score += pts
+
+    # Légère valorisation des contenus descriptifs
+    if len(summary) > 160:
+        score += 1
+
+    return score
 
 
 def get_already_published_titles() -> list[str]:
@@ -266,30 +387,31 @@ def rewrite_article_seo(title: str, summary: str, site_url: str, recent_posts: l
 
     prompt = f"""
     Tu es un journaliste d'investigation et d'actualité locale chevronné en Ariège (09) pour le média Actu TV 09.
-    À partir de cette information de base :
+    À partir des informations suivantes :
     Titre : {title}
-    Résumé : {summary}
+    Éléments d'information : {summary}
 
-    Rédige un article d'actualité extrêmement détaillé, fouillé, rigoureux et original, sans aucun plagiat.
+    Rédige un article d'actualité approfondi, structuré, rigoureux et original, sans aucun plagiat.
 
     Règles de précision et de profondeur journalistique :
     - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent (pas de mention de La Dépêche, Actu.fr, Gazette, etc.).
-    - RICHESSE D'INFORMATION : Fournis un maximum de précisions contextuelles. Intègre des détails géographiques précis (communes, vallées, axes routiers concernés), les enjeux socio-économiques, les réactions des acteurs locaux (élus, associations, habitants ou services de l'État), et les aspects pratiques ou historiques en lien avec le sujet.
-    - CHAPÔ (INTRODUCTION) : Commence obligatoirement l'article par un paragraphe de chapô en GRAS et en taille 18px (<p style="font-size: 18px; line-height: 1.6;"><strong>Résumé percutant et détaillé de l'événement.</strong></p>).
+    - FIABILITÉ FACTUELLE : Appuie-toi strictement sur les faits fournis ci-dessus. N'invente jamais de déclarations attribuées à une personne précise, ni de montants, dates ou statistiques absents des informations fournies. Si certains détails manquent, explique ce qui reste à préciser ou les enjeux connus du dossier.
+    - RICHESSE D'INFORMATION : Développe le contexte territorial en Ariège et dans les Pyrénées (communes, vallées, axes de circulation, services publics, économie ou vie locale concernés), les enjeux concrets pour les habitants et les acteurs du territoire, ainsi que les prochaines étapes ou points de vigilance.
+    - CHAPÔ (INTRODUCTION) : Commence obligatoirement l'article par un paragraphe de chapô en GRAS et en taille 18px (<p style="font-size: 18px; line-height: 1.6;"><strong>Synthèse claire et structurée de l'actualité et de son importance.</strong></p>).
     - POINTS CLÉS ("L'ESSENTIEL") : Juste après le chapô, insère obligatoirement une liste à puces de 4 points précis résumant les faits majeurs : <ul style="font-size: 18px; line-height: 1.6;"><li>Point 1</li><li>Point 2</li><li>Point 3</li><li>Point 4</li></ul>.
-    - STRUCTURE : Utilise au moins DEUX sous-titres <h2> pertinents au fil du texte pour structurer les différentes dimensions de l'information (par exemple : un sur le contexte/les faits, et un sur les enjeux/conséquences).
+    - STRUCTURE : Utilise au moins TROIS sous-titres <h2> pertinents au fil du texte (par exemple : les faits et le contexte local, les enjeux économiques ou sociaux, et les suites ou perspectives sur le terrain).
     - TAILLE DE TEXTE : Tous les paragraphes du corps de texte doivent obligatoirement utiliser la balise <p style="font-size: 18px; line-height: 1.6;">.
-    - APPEL À L'ENGAGEMENT : Termine par une invitation aux Ariégeois à réagir.
-    - LONGUEUR : Vise un article dense et complet de **500 à 650 mots**.
+    - APPEL À L'ENGAGEMENT : Termine par un paragraphe invitant les lecteurs d'Ariège à partager leurs observations ou réactions.
+    - LONGUEUR : Vise un article dense, complet et bien développé d'environ **700 à 950 mots**.
 
     {linking_instructions}
 
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
-      "titre_seo": "Titre percutant de 45 caractères maximum pour respecter SureRank",
+      "titre_seo": "Titre percutant et informatif de 45 à 60 caractères maximum",
       "slug_url": "url-courte",
       "meta_description": "Extrait SEO accrocheur de 145 à 155 caractères maximum résumant l'article pour Google",
-      "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville", "Sujet principal"],
-      "contenu_html": "Corps complet et détaillé de l'article en HTML respectant toutes les consignes (chapô, liste ul à 4 points, plusieurs h2, paragraphes 18px, blockquote italique)",
+      "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville ou du territoire", "Sujet principal", "Enjeu"],
+      "contenu_html": "Corps complet et détaillé de l'article en HTML respectant toutes les consignes (chapô, liste ul à 4 points, au moins trois h2, paragraphes 18px, blockquote italique)",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
       "nom_categorie": "Choisis obligatoirement parmi cette liste exacte : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
@@ -317,6 +439,9 @@ def rewrite_article_seo(title: str, summary: str, site_url: str, recent_posts: l
 
 
 def upload_unsplash_image(keyword: str, alt_description: str) -> int | None:
+    if not UNSPLASH_ACCESS_KEY:
+        return None
+
     search_url = "https://api.unsplash.com/search/photos"
     keywords_to_try = [kw for kw in [keyword, "pyrenees landscape", "french countryside"] if kw]
 
@@ -413,23 +538,19 @@ def is_already_published(clean_title: str, existing_titles: list[str]) -> bool:
     significant_words = [
         w for w in norm_title.split() if len(w) >= 5 and w != "ariege"
     ]
-    if significant_words:
+    if len(significant_words) >= 3:
         existing_corpus = " ".join(existing_titles)
         if all(w in existing_corpus for w in significant_words[:3]):
             return True
     return False
 
 
-def run() -> None:
-    existing_titles = get_already_published_titles()
-    recent_posts = get_recent_posts_for_internal_linking()
-    articles_created = 0
-    stop_execution = False
+def collect_ranked_candidates(existing_titles: list[str]) -> list[dict]:
+    """Collecte les entrées RSS, filtre les doublons et trie par score d'importance."""
+    seen_norm_titles = set(existing_titles)
+    candidates = []
 
     for rss_url in RSS_SOURCES:
-        if stop_execution:
-            break
-
         print(f"Lecture du flux : {rss_url}")
         try:
             resp = requests.get(rss_url, headers=HEADERS_RSS, timeout=15)
@@ -441,9 +562,10 @@ def run() -> None:
 
         print(f" -> {len(feed.entries)} articles trouvés")
 
-        for entry in feed.entries[:2]:
+        for entry in feed.entries[:6]:
             clean_title = clean_source_title(entry.get("title", ""))
-            if not clean_title:
+            norm_title = normalize_text(clean_title)
+            if not clean_title or norm_title in seen_norm_titles:
                 continue
 
             if is_already_published(clean_title, existing_titles):
@@ -452,62 +574,86 @@ def run() -> None:
 
             summary_raw = entry.get("summary", entry.get("description", clean_title))
             clean_summary = BeautifulSoup(summary_raw, "html.parser").get_text().strip() or clean_title
+            importance_score = score_entry_importance(clean_title, clean_summary)
 
-            print(f"    [Rédaction Approfondie] {clean_title}")
-            try:
-                article = rewrite_article_seo(clean_title, clean_summary, WP_URL, recent_posts)
-                cat_id = get_or_create_category(article["nom_categorie"])
+            seen_norm_titles.add(norm_title)
+            candidates.append({
+                "title": clean_title,
+                "summary": clean_summary,
+                "link": entry.get("link", ""),
+                "score": importance_score,
+            })
 
-                tag_ids = []
-                for t_name in article["mots_cles_seo"]:
-                    if isinstance(t_name, str):
-                        t_id = get_or_create_tag(t_name)
-                        if t_id and t_id not in tag_ids:
-                            tag_ids.append(t_id)
+    candidates.sort(key=lambda item: item["score"], reverse=True)
+    return candidates
 
-                media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
-                focus_keyword = next(
-                    (t.strip() for t in article["mots_cles_seo"] if isinstance(t, str) and t.strip()),
-                    "Ariège",
-                )
 
-                post_data = {
-                    "title": article["titre_seo"],
-                    "slug": article["slug_url"],
-                    "excerpt": article["meta_description"],
-                    "content": article["contenu_html"],
-                    "status": "publish",
-                    "categories": [cat_id],
-                    "tags": tag_ids,
-                    "meta": {
-                        "_surerank_keyword": focus_keyword,
-                        "surerank_keyword": focus_keyword,
-                        "focus_keyword": focus_keyword,
-                    },
-                }
-                if media_id is not None:
-                    post_data["featured_media"] = media_id
+def run() -> None:
+    existing_titles = get_already_published_titles()
+    recent_posts = get_recent_posts_for_internal_linking()
+    candidates = collect_ranked_candidates(existing_titles)
 
-                res = requests.post(
-                    f"{WP_URL}/wp-json/wp/v2/posts",
-                    json=post_data,
-                    auth=WP_AUTH,
-                    headers=HEADERS_WP,
-                    timeout=20,
-                )
+    articles_created = 0
+    max_articles_per_run = 2
 
-                if res.status_code == 201:
-                    articles_created += 1
-                    existing_titles.append(normalize_text(article["titre_seo"]))
-                    print(f"    [SUCCÈS - ARTICLE APPROFONDI] Article publié : {article['titre_seo']}")
-                else:
-                    print(f"    [ERREUR WP {res.status_code}] : {res.text[:300]}")
-            except Exception as e:
-                print(f"    [ERREUR TRAITEMENT] : {e}")
+    for item in candidates:
+        if articles_created >= max_articles_per_run:
+            break
 
-            if articles_created >= 2:
-                stop_execution = True
-                break
+        clean_title = item["title"]
+        enriched_summary = fetch_article_context(item["link"], item["summary"])
+
+        print(f"    [Rédaction Approfondie | Score {item['score']}] {clean_title}")
+        try:
+            article = rewrite_article_seo(clean_title, enriched_summary, WP_URL, recent_posts)
+            cat_id = get_or_create_category(article["nom_categorie"])
+
+            tag_ids = []
+            for t_name in article["mots_cles_seo"]:
+                if isinstance(t_name, str):
+                    t_id = get_or_create_tag(t_name)
+                    if t_id and t_id not in tag_ids:
+                        tag_ids.append(t_id)
+
+            media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
+            focus_keyword = next(
+                (t.strip() for t in article["mots_cles_seo"] if isinstance(t, str) and t.strip()),
+                "Ariège",
+            )
+
+            post_data = {
+                "title": article["titre_seo"],
+                "slug": article["slug_url"],
+                "excerpt": article["meta_description"],
+                "content": article["contenu_html"],
+                "status": "publish",
+                "categories": [cat_id],
+                "tags": tag_ids,
+                "meta": {
+                    "_surerank_keyword": focus_keyword,
+                    "surerank_keyword": focus_keyword,
+                    "focus_keyword": focus_keyword,
+                },
+            }
+            if media_id is not None:
+                post_data["featured_media"] = media_id
+
+            res = requests.post(
+                f"{WP_URL}/wp-json/wp/v2/posts",
+                json=post_data,
+                auth=WP_AUTH,
+                headers=HEADERS_WP,
+                timeout=20,
+            )
+
+            if res.status_code == 201:
+                articles_created += 1
+                existing_titles.append(normalize_text(article["titre_seo"]))
+                print(f"    [SUCCÈS - ARTICLE APPROFONDI] Article publié : {article['titre_seo']}")
+            else:
+                print(f"    [ERREUR WP {res.status_code}] : {res.text[:300]}")
+        except Exception as e:
+            print(f"    [ERREUR TRAITEMENT] : {e}")
 
 
 if __name__ == "__main__":
