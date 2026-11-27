@@ -16,13 +16,15 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 UNSPLASH_ACCESS_KEY = os.environ.get("UNSPLASH_ACCESS_KEY", "").strip()
 
 WP_AUTH = (WP_USER, WP_APP_PASS)
-HEADERS_WP = {"User-Agent": "ActuTV09Bot/1.3"}
+HEADERS_WP = {"User-Agent": "ActuTV09Bot/1.4"}
 HEADERS_RSS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     )
 }
+
+MAX_TITLE_LEN = 60
 
 ALLOWED_CATEGORIES = [
     "Midi pyrénées",
@@ -113,6 +115,20 @@ def clean_source_title(raw_title: str) -> str:
         if separator in title:
             title = title.rsplit(separator, 1)[0]
     return title.strip()
+
+
+def format_seo_title(raw_title: str, max_len: int = MAX_TITLE_LEN) -> str:
+    """Nettoie et borne strictement le titre SEO à max_len caractères."""
+    cleaned = BeautifulSoup(raw_title or "", "html.parser").get_text()
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -–—|:;")
+    if len(cleaned) <= max_len:
+        return cleaned
+
+    cut = cleaned[:max_len].rstrip()
+    last_space = cut.rfind(" ")
+    if last_space >= int(max_len * 0.65):
+        cut = cut[:last_space].rstrip(" -–—|:;,.")
+    return cut[:max_len].strip()
 
 
 def extract_json_object(raw_content: str) -> dict:
@@ -255,7 +271,6 @@ def score_entry_importance(title: str, summary: str) -> int:
         if kw in norm:
             score += pts
 
-    # Légère valorisation des contenus descriptifs
     if len(summary) > 160:
         score += 1
 
@@ -378,42 +393,40 @@ def rewrite_article_seo(title: str, summary: str, site_url: str, recent_posts: l
         linking_instructions = f"""
     - MAILLAGE INTERNE EN CITATION & ITALIQUE OBLIGATOIRE : Insère obligatoirement dans le contenu HTML un bloc de citation <blockquote> avec le texte et le lien en ITALIQUE (balise <em>) mettant en avant un article connexe parmi cette liste :
     {posts_list_str}
-    Exemple exact de format attendu : <blockquote style="font-size: 18px;"><em>À lire aussi : <a href="URL_DE_L_ARTICLE">Titre exact de l'article</a></em></blockquote>
+    Format attendu : <blockquote><em>À lire aussi : <a href="URL_DE_L_ARTICLE">Titre exact de l'article</a></em></blockquote>
     """
     else:
         linking_instructions = f"""
-    - MAILLAGE INTERNE EN CITATION & ITALIQUE OBLIGATOIRE : Insère un bloc de citation <blockquote style="font-size: 18px;"><em>À lire aussi : <a href="{site_url}">Toute l'actualité sur Actu TV 09</a></em></blockquote>.
+    - MAILLAGE INTERNE EN CITATION & ITALIQUE OBLIGATOIRE : Insère un bloc de citation <blockquote><em>À lire aussi : <a href="{site_url}">Toute l'actualité sur Actu TV 09</a></em></blockquote>.
     """
 
     prompt = f"""
-    Tu es un journaliste d'investigation et d'actualité locale chevronné en Ariège (09) pour le média Actu TV 09.
+    Tu es journaliste SEO et rédacteur d'actualité locale en Ariège (09) pour Actu TV 09.
     À partir des informations suivantes :
     Titre : {title}
     Éléments d'information : {summary}
 
-    Rédige un article d'actualité approfondi, structuré, rigoureux et original, sans aucun plagiat.
+    Rédige un article original, clair, factuel et optimisé pour le référencement naturel (SEO).
 
-    Règles de précision et de profondeur journalistique :
-    - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent (pas de mention de La Dépêche, Actu.fr, Gazette, etc.).
-    - FIABILITÉ FACTUELLE : Appuie-toi strictement sur les faits fournis ci-dessus. N'invente jamais de déclarations attribuées à une personne précise, ni de montants, dates ou statistiques absents des informations fournies. Si certains détails manquent, explique ce qui reste à préciser ou les enjeux connus du dossier.
-    - RICHESSE D'INFORMATION : Développe le contexte territorial en Ariège et dans les Pyrénées (communes, vallées, axes de circulation, services publics, économie ou vie locale concernés), les enjeux concrets pour les habitants et les acteurs du territoire, ainsi que les prochaines étapes ou points de vigilance.
-    - CHAPÔ (INTRODUCTION) : Commence obligatoirement l'article par un paragraphe de chapô en GRAS et en taille 18px (<p style="font-size: 18px; line-height: 1.6;"><strong>Synthèse claire et structurée de l'actualité et de son importance.</strong></p>).
-    - POINTS CLÉS ("L'ESSENTIEL") : Juste après le chapô, insère obligatoirement une liste à puces de 4 points précis résumant les faits majeurs : <ul style="font-size: 18px; line-height: 1.6;"><li>Point 1</li><li>Point 2</li><li>Point 3</li><li>Point 4</li></ul>.
-    - STRUCTURE : Utilise au moins TROIS sous-titres <h2> pertinents au fil du texte (par exemple : les faits et le contexte local, les enjeux économiques ou sociaux, et les suites ou perspectives sur le terrain).
-    - TAILLE DE TEXTE : Tous les paragraphes du corps de texte doivent obligatoirement utiliser la balise <p style="font-size: 18px; line-height: 1.6;">.
-    - APPEL À L'ENGAGEMENT : Termine par un paragraphe invitant les lecteurs d'Ariège à partager leurs observations ou réactions.
-    - LONGUEUR : Vise un article dense, complet et bien développé d'environ **700 à 950 mots**.
+    Règles de qualité et d'optimisation SEO :
+    - TITRE SEO STRICTEMENT <= 60 CARACTÈRES : "titre_seo" doit impérativement compter entre 42 et 60 caractères (espaces compris), inclure le mot-clé principal et la localisation (Ariège ou ville concernée) si possible, sans ponctuation superflue.
+    - MÉTA-DESCRIPTION : "meta_description" doit compter entre 140 et 155 caractères, résumer l'information et inciter au clic avec le mot-clé principal.
+    - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent.
+    - FIABILITÉ FACTUELLE : Appuie-toi strictement sur les faits fournis. N'invente aucune déclaration, chiffre, date ou statistique absents du contexte.
+    - STRUCTURE HTML PROPRE : Commence par un chapô <p><strong>...</strong></p> intégrant le mot-clé principal dès les 100 premiers mots, suivi d'une liste <ul> de 4 points clés ("L'essentiel"), puis d'au moins trois sous-titres <h2> descriptifs (incluant des mots-clés secondaires ou locaux) et de paragraphes <p> aérés (sans attributs style inline).
+    - MOTS-CLÉS SEO : Fournis 4 à 5 expressions précises et pertinentes (commune/territoire en Ariège, sujet, entité concernée), sans mots génériques vagues.
+    - LONGUEUR : Vise environ 650 à 850 mots utiles.
 
     {linking_instructions}
 
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
-      "titre_seo": "Titre percutant et informatif de 45 à 60 caractères maximum",
-      "slug_url": "url-courte",
-      "meta_description": "Extrait SEO accrocheur de 145 à 155 caractères maximum résumant l'article pour Google",
-      "mots_cles_seo": ["Ariège", "Actualité locale", "Nom de la ville ou du territoire", "Sujet principal", "Enjeu"],
-      "contenu_html": "Corps complet et détaillé de l'article en HTML respectant toutes les consignes (chapô, liste ul à 4 points, au moins trois h2, paragraphes 18px, blockquote italique)",
+      "titre_seo": "Titre SEO de 42 à 60 caractères maximum",
+      "slug_url": "url-courte-optimisee",
+      "meta_description": "Méta-description de 140 à 155 caractères",
+      "mots_cles_seo": ["Mot-clé principal", "Ariège", "Commune ou lieu", "Sujet précis"],
+      "contenu_html": "Corps complet de l'article en HTML propre",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
-      "nom_categorie": "Choisis obligatoirement parmi cette liste exacte : Midi pyrénées, Faits divers, Société, Monde, Medias"
+      "nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"
     """
 
     content_str = call_llm_json(prompt)
@@ -422,18 +435,22 @@ def rewrite_article_seo(title: str, summary: str, site_url: str, recent_posts: l
     if not article.get("titre_seo") or not article.get("contenu_html"):
         raise ValueError("Champs obligatoires manquants ('titre_seo' ou 'contenu_html').")
 
-    article["titre_seo"] = str(article["titre_seo"]).strip()[:70]
+    seo_title = format_seo_title(str(article["titre_seo"]), MAX_TITLE_LEN)
+    if not seo_title:
+        seo_title = format_seo_title(title, MAX_TITLE_LEN)
+
+    article["titre_seo"] = seo_title
     article["slug_url"] = (
-        re.sub(r"[^a-z0-9-]+", "-", normalize_text(str(article.get("slug_url") or article["titre_seo"]))).strip("-")[:70]
+        re.sub(r"[^a-z0-9-]+", "-", normalize_text(str(article.get("slug_url") or seo_title))).strip("-")[:65]
         or "actu-ariege"
     )
-    article["meta_description"] = str(article.get("meta_description") or "").strip()[:160]
+    article["meta_description"] = format_seo_title(str(article.get("meta_description") or ""), 155)
     article["mot_cle_photo"] = str(article.get("mot_cle_photo") or "pyrenees landscape").strip()
     article["nom_categorie"] = str(article.get("nom_categorie") or "Midi pyrénées").strip()
 
     tags = article.get("mots_cles_seo")
     if not isinstance(tags, list) or not tags:
-        article["mots_cles_seo"] = ["Ariège", "Actualité locale"]
+        article["mots_cles_seo"] = ["Ariège", "Actualité Ariège"]
 
     return article
 
@@ -649,7 +666,10 @@ def run() -> None:
             if res.status_code == 201:
                 articles_created += 1
                 existing_titles.append(normalize_text(article["titre_seo"]))
-                print(f"    [SUCCÈS - ARTICLE APPROFONDI] Article publié : {article['titre_seo']}")
+                print(
+                    f"    [SUCCÈS - ARTICLE APPROFONDI ({len(article['titre_seo'])} car.)] "
+                    f"Article publié : {article['titre_seo']}"
+                )
             else:
                 print(f"    [ERREUR WP {res.status_code}] : {res.text[:300]}")
         except Exception as e:
