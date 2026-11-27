@@ -146,7 +146,7 @@ LOW_IMPORTANCE_KEYWORDS = {
 
 def normalize_text(text: str) -> str:
     """Minuscules et suppression des accents pour les comparaisons."""
-    decomposed = unicodedata.normalize("NFD", text.lower())
+    decomposed = unicodedata.normalize("NFD", (text or "").lower())
     without_accents = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
     return re.sub(r"\s+", " ", without_accents).strip()
 
@@ -158,9 +158,6 @@ def clean_source_title(raw_title: str) -> str:
         if separator in title:
             title = title.rsplit(separator, 1)[0]
     return title.strip()
-
-
-MAX_TITLE_LEN = 60
 
 
 def enforce_max_chars(text: str, max_len: int = MAX_TITLE_LEN) -> str:
@@ -176,6 +173,16 @@ def enforce_max_chars(text: str, max_len: int = MAX_TITLE_LEN) -> str:
         cut = cut[:last_space].rstrip(" -–—|:;,.")
     result = cut[:max_len].strip(" -–—|:;,.")
     return result if len(result) <= max_len else cleaned[:max_len].strip()
+
+
+def format_seo_title(raw_text: str, max_len: int = MAX_TITLE_LEN) -> str:
+    """Nettoie un titre ou texte SEO et applique la limite de caractères."""
+    cleaned = clean_source_title(raw_text)
+    cleaned = cleaned.replace('"', "").replace("«", "").replace("»", "").strip()
+    formatted = enforce_max_chars(cleaned, max_len)
+    if formatted:
+        return formatted[0].upper() + formatted[1:]
+    return ""
 
 
 def extract_json_object(raw_content: str) -> dict:
@@ -571,12 +578,16 @@ def rewrite_article_seo(
         or ("actu-monde" if is_world else "actu-ariege")
     )
     article["meta_description"] = format_seo_title(str(article.get("meta_description") or ""), 155)
-    article["mot_cle_photo"] = str(article.get("mot_cle_photo") or ("world news diplomacy" if is_world else "pyrenees landscape")).strip()
+    article["mot_cle_photo"] = str(
+        article.get("mot_cle_photo") or ("world news diplomacy" if is_world else "pyrenees landscape")
+    ).strip()
     article["nom_categorie"] = "Monde" if is_world else str(article.get("nom_categorie") or "Midi pyrénées").strip()
 
     tags = article.get("mots_cles_seo")
     if not isinstance(tags, list) or not tags:
-        article["mots_cles_seo"] = ["Monde", "Actualité internationale"] if is_world else ["Ariège", "Actualité Ariège"]
+        article["mots_cles_seo"] = (
+            ["Monde", "Actualité internationale"] if is_world else ["Ariège", "Actualité Ariège"]
+        )
 
     return article
 
@@ -586,7 +597,11 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
         return None
 
     search_url = "https://api.unsplash.com/search/photos"
-    fallbacks = ["world globe diplomacy", "international city skyline"] if is_world else ["pyrenees landscape", "french countryside"]
+    fallbacks = (
+        ["world globe diplomacy", "international city skyline"]
+        if is_world
+        else ["pyrenees landscape", "french countryside"]
+    )
     keywords_to_try = [kw for kw in [keyword, *fallbacks] if kw]
 
     photo = None
@@ -776,12 +791,12 @@ def publish_candidate(
             (t.strip() for t in article["mots_cles_seo"] if isinstance(t, str) and t.strip()),
             "Monde" if is_world else "Ariège",
         )
-        
+
         final_title = enforce_max_chars(article["titre_seo"], MAX_TITLE_LEN)
         assert len(final_title) <= MAX_TITLE_LEN, f"Titre trop long : {len(final_title)}"
 
         post_data = {
-            "title": final_title["titre_seo"],
+            "title": final_title,
             "slug": article["slug_url"],
             "excerpt": article["meta_description"],
             "content": article["contenu_html"],
@@ -808,10 +823,10 @@ def publish_candidate(
         if res.status_code == 201:
             created_post = res.json()
             post_url = created_post.get("link", f"{WP_URL}/{article['slug_url']}/")
-            existing_titles.append(normalize_text(article["titre_seo"]))
+            existing_titles.append(normalize_text(final_title))
             print(
-                f"    [SUCCÈS {label} ({len(article['titre_seo'])} car.)] "
-                f"Article publié dans '{cat_name}' : {article['titre_seo']}"
+                f"    [SUCCÈS {label} ({len(final_title)} car.)] "
+                f"Article publié dans '{cat_name}' : {final_title}"
             )
             notify_indexnow(post_url)
             return True
