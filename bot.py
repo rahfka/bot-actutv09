@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
@@ -16,7 +17,7 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 UNSPLASH_ACCESS_KEY = os.environ.get("UNSPLASH_ACCESS_KEY", "").strip()
 
 WP_AUTH = (WP_USER, WP_APP_PASS)
-HEADERS_WP = {"User-Agent": "ActuTV09Bot/1.4"}
+HEADERS_WP = {"User-Agent": "ActuTV09Bot/1.5"}
 HEADERS_RSS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -34,7 +35,7 @@ ALLOWED_CATEGORIES = [
     "Medias",
 ]
 
-RSS_SOURCES = [
+LOCAL_RSS_SOURCES = [
     "https://news.google.com/rss/search?q=Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Foix+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Pamiers+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
@@ -46,7 +47,13 @@ RSS_SOURCES = [
     "https://news.google.com/rss/search?q=tourisme+ariege+pyrenees+when:24h&hl=fr&gl=FR&ceid=FR:fr",
 ]
 
-HIGH_IMPORTANCE_KEYWORDS = {
+WORLD_RSS_SOURCES = [
+    "https://news.google.com/rss/headlines/section/topic/WORLD?hl=fr&gl=FR&ceid=FR:fr",
+    "https://www.france24.com/fr/rss",
+    "https://www.francetvinfo.fr/monde.rss",
+]
+
+LOCAL_HIGH_IMPORTANCE_KEYWORDS = {
     "budget": 3,
     "conseil departemental": 4,
     "conseil municipal": 3,
@@ -86,6 +93,38 @@ HIGH_IMPORTANCE_KEYWORDS = {
     "ski": 2,
 }
 
+WORLD_HIGH_IMPORTANCE_KEYWORDS = {
+    "onu": 4,
+    "otan": 4,
+    "union europeenne": 4,
+    "bruxelles": 3,
+    "sommet": 4,
+    "diplomatie": 3,
+    "accord": 3,
+    "traite": 4,
+    "cessez-le-feu": 5,
+    "conflit": 4,
+    "guerre": 4,
+    "sanctions": 4,
+    "president": 3,
+    "premier ministre": 3,
+    "gouvernement": 3,
+    "election": 4,
+    "crise": 4,
+    "economie mondiale": 4,
+    "inflation": 3,
+    "banque centrale": 3,
+    "petrole": 3,
+    "energie": 3,
+    "climat": 3,
+    "seisme": 4,
+    "ouragan": 4,
+    "inondation": 3,
+    "alerte": 3,
+    "spatial": 3,
+    "intelligence artificielle": 3,
+}
+
 LOW_IMPORTANCE_KEYWORDS = {
     "horoscope": -5,
     "loto": -5,
@@ -98,6 +137,8 @@ LOW_IMPORTANCE_KEYWORDS = {
     "vide-grenier": -2,
     "brocante": -2,
     "quiz": -4,
+    "people": -4,
+    "tapis rouge": -4,
 }
 
 
@@ -258,12 +299,13 @@ def fetch_article_context(link: str, fallback_summary: str) -> str:
         return fallback_summary
 
 
-def score_entry_importance(title: str, summary: str) -> int:
+def score_entry_importance(title: str, summary: str, is_world: bool = False) -> int:
     """Attribue un score d'importance éditoriale pour prioriser les sujets majeurs."""
     norm = normalize_text(f"{title} {summary}")
     score = 0
 
-    for kw, pts in HIGH_IMPORTANCE_KEYWORDS.items():
+    high_kw = WORLD_HIGH_IMPORTANCE_KEYWORDS if is_world else LOCAL_HIGH_IMPORTANCE_KEYWORDS
+    for kw, pts in high_kw.items():
         if kw in norm:
             score += pts
 
@@ -354,6 +396,29 @@ def get_or_create_category(category_name: str) -> int:
     return 1
 
 
+def has_published_world_today(world_cat_id: int) -> bool:
+    """Vérifie si un article a déjà été publié dans la catégorie Monde depuis 24h."""
+    since_iso = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+    try:
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/posts",
+            params={
+                "categories": world_cat_id,
+                "after": since_iso,
+                "per_page": 1,
+                "status": "publish",
+            },
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=15,
+        )
+        if res.status_code == 200:
+            return len(res.json()) > 0
+    except Exception as e:
+        print(f"    [Avertissement vérification quota Monde] {e}")
+    return False
+
+
 def get_or_create_tag(tag_name: str) -> int | None:
     cleaned_tag = tag_name.strip()
     if not cleaned_tag:
@@ -385,7 +450,13 @@ def get_or_create_tag(tag_name: str) -> int | None:
     return None
 
 
-def rewrite_article_seo(title: str, summary: str, site_url: str, recent_posts: list[dict]) -> dict:
+def rewrite_article_seo(
+    title: str,
+    summary: str,
+    site_url: str,
+    recent_posts: list[dict],
+    is_world: bool = False,
+) -> dict:
     if recent_posts:
         posts_list_str = "\n".join(
             [f'- Titre : "{p["title"]}" | Lien : {p["link"]}' for p in recent_posts]
@@ -400,8 +471,24 @@ def rewrite_article_seo(title: str, summary: str, site_url: str, recent_posts: l
     - MAILLAGE INTERNE EN CITATION & ITALIQUE OBLIGATOIRE : Insère un bloc de citation <blockquote><em>À lire aussi : <a href="{site_url}">Toute l'actualité sur Actu TV 09</a></em></blockquote>.
     """
 
+    if is_world:
+        editorial_role = (
+            "Tu es journaliste international et rédacteur SEO pour la rubrique Monde du média Actu TV 09. "
+            "Traite cette actualité étrangère majeure avec clarté, rigueur géopolitique et pédagogie pour un lectorat français, "
+            "sans inventer de lien artificiel avec l'Ariège."
+        )
+        category_instruction = '"nom_categorie": "Monde"'
+        keywords_example = '["Mot-clé principal", "Pays ou région concernée", "Actualité internationale", "Enjeu géopolitique"]'
+    else:
+        editorial_role = (
+            "Tu es journaliste SEO et rédacteur d'actualité locale en Ariège (09) pour Actu TV 09. "
+            "Développe le contexte territorial en Ariège et dans les Pyrénées ainsi que les enjeux concrets pour les habitants."
+        )
+        category_instruction = '"nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"'
+        keywords_example = '["Mot-clé principal", "Ariège", "Commune ou lieu", "Sujet précis"]'
+
     prompt = f"""
-    Tu es journaliste SEO et rédacteur d'actualité locale en Ariège (09) pour Actu TV 09.
+    {editorial_role}
     À partir des informations suivantes :
     Titre : {title}
     Éléments d'information : {summary}
@@ -409,12 +496,12 @@ def rewrite_article_seo(title: str, summary: str, site_url: str, recent_posts: l
     Rédige un article original, clair, factuel et optimisé pour le référencement naturel (SEO).
 
     Règles de qualité et d'optimisation SEO :
-    - TITRE SEO STRICTEMENT <= 60 CARACTÈRES : "titre_seo" doit impérativement compter entre 42 et 60 caractères (espaces compris), inclure le mot-clé principal et la localisation (Ariège ou ville concernée) si possible, sans ponctuation superflue.
+    - TITRE SEO STRICTEMENT <= 60 CARACTÈRES : "titre_seo" doit impérativement compter entre 42 et 60 caractères (espaces compris), inclure le mot-clé principal et le lieu/pays concerné si possible, sans ponctuation superflue.
     - MÉTA-DESCRIPTION : "meta_description" doit compter entre 140 et 155 caractères, résumer l'information et inciter au clic avec le mot-clé principal.
-    - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent.
+    - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent (pas de mention de France 24, Le Monde, La Dépêche, AFP, Reuters, etc.).
     - FIABILITÉ FACTUELLE : Appuie-toi strictement sur les faits fournis. N'invente aucune déclaration, chiffre, date ou statistique absents du contexte.
-    - STRUCTURE HTML PROPRE : Commence par un chapô <p><strong>...</strong></p> intégrant le mot-clé principal dès les 100 premiers mots, suivi d'une liste <ul> de 4 points clés ("L'essentiel"), puis d'au moins trois sous-titres <h2> descriptifs (incluant des mots-clés secondaires ou locaux) et de paragraphes <p> aérés (sans attributs style inline).
-    - MOTS-CLÉS SEO : Fournis 4 à 5 expressions précises et pertinentes (commune/territoire en Ariège, sujet, entité concernée), sans mots génériques vagues.
+    - STRUCTURE HTML PROPRE : Commence par un chapô <p><strong>...</strong></p> intégrant le mot-clé principal dès les 100 premiers mots, suivi d'une liste <ul> de 4 points clés ("L'essentiel"), puis d'au moins trois sous-titres <h2> descriptifs (incluant des mots-clés secondaires) et de paragraphes <p> aérés (sans attributs style inline).
+    - MOTS-CLÉS SEO : Fournis 4 à 5 expressions précises et pertinentes liées au sujet et au territoire/pays concerné.
     - LONGUEUR : Vise environ 650 à 850 mots utiles.
 
     {linking_instructions}
@@ -423,10 +510,10 @@ def rewrite_article_seo(title: str, summary: str, site_url: str, recent_posts: l
       "titre_seo": "Titre SEO de 42 à 60 caractères maximum",
       "slug_url": "url-courte-optimisee",
       "meta_description": "Méta-description de 140 à 155 caractères",
-      "mots_cles_seo": ["Mot-clé principal", "Ariège", "Commune ou lieu", "Sujet précis"],
+      "mots_cles_seo": {keywords_example},
       "contenu_html": "Corps complet de l'article en HTML propre",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
-      "nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"
+      {category_instruction}
     """
 
     content_str = call_llm_json(prompt)
@@ -442,25 +529,26 @@ def rewrite_article_seo(title: str, summary: str, site_url: str, recent_posts: l
     article["titre_seo"] = seo_title
     article["slug_url"] = (
         re.sub(r"[^a-z0-9-]+", "-", normalize_text(str(article.get("slug_url") or seo_title))).strip("-")[:65]
-        or "actu-ariege"
+        or ("actu-monde" if is_world else "actu-ariege")
     )
     article["meta_description"] = format_seo_title(str(article.get("meta_description") or ""), 155)
-    article["mot_cle_photo"] = str(article.get("mot_cle_photo") or "pyrenees landscape").strip()
-    article["nom_categorie"] = str(article.get("nom_categorie") or "Midi pyrénées").strip()
+    article["mot_cle_photo"] = str(article.get("mot_cle_photo") or ("world news diplomacy" if is_world else "pyrenees landscape")).strip()
+    article["nom_categorie"] = "Monde" if is_world else str(article.get("nom_categorie") or "Midi pyrénées").strip()
 
     tags = article.get("mots_cles_seo")
     if not isinstance(tags, list) or not tags:
-        article["mots_cles_seo"] = ["Ariège", "Actualité Ariège"]
+        article["mots_cles_seo"] = ["Monde", "Actualité internationale"] if is_world else ["Ariège", "Actualité Ariège"]
 
     return article
 
 
-def upload_unsplash_image(keyword: str, alt_description: str) -> int | None:
+def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = False) -> int | None:
     if not UNSPLASH_ACCESS_KEY:
         return None
 
     search_url = "https://api.unsplash.com/search/photos"
-    keywords_to_try = [kw for kw in [keyword, "pyrenees landscape", "french countryside"] if kw]
+    fallbacks = ["world globe diplomacy", "international city skyline"] if is_world else ["pyrenees landscape", "french countryside"]
+    keywords_to_try = [kw for kw in [keyword, *fallbacks] if kw]
 
     photo = None
     for kw in keywords_to_try:
@@ -512,9 +600,10 @@ def upload_unsplash_image(keyword: str, alt_description: str) -> int | None:
         print(f"    [Erreur téléchargement image Unsplash] {e}")
         return None
 
+    filename = "actu-monde.jpg" if is_world else "actu-ariege.jpg"
     wp_media_headers = {
         **HEADERS_WP,
-        "Content-Disposition": "attachment; filename=actu-ariege.jpg",
+        "Content-Disposition": f"attachment; filename={filename}",
         "Content-Type": "image/jpeg",
     }
     try:
@@ -556,19 +645,24 @@ def is_already_published(clean_title: str, existing_titles: list[str]) -> bool:
         w for w in norm_title.split() if len(w) >= 5 and w != "ariege"
     ]
     if len(significant_words) >= 3:
-        existing_corpus = " ".join(existing_titles)
-        if all(w in existing_corpus for w in significant_words[:3]):
-            return True
+        for existing in existing_titles:
+            if all(w in existing for w in significant_words[:3]):
+                return True
     return False
 
 
-def collect_ranked_candidates(existing_titles: list[str]) -> list[dict]:
+def collect_ranked_candidates(
+    sources: list[str],
+    existing_titles: list[str],
+    is_world: bool = False,
+    limit_per_feed: int = 6,
+) -> list[dict]:
     """Collecte les entrées RSS, filtre les doublons et trie par score d'importance."""
     seen_norm_titles = set(existing_titles)
     candidates = []
 
-    for rss_url in RSS_SOURCES:
-        print(f"Lecture du flux : {rss_url}")
+    for rss_url in sources:
+        print(f"Lecture du flux ({'Monde' if is_world else 'Local'}) : {rss_url}")
         try:
             resp = requests.get(rss_url, headers=HEADERS_RSS, timeout=15)
             resp.raise_for_status()
@@ -579,7 +673,7 @@ def collect_ranked_candidates(existing_titles: list[str]) -> list[dict]:
 
         print(f" -> {len(feed.entries)} articles trouvés")
 
-        for entry in feed.entries[:6]:
+        for entry in feed.entries[:limit_per_feed]:
             clean_title = clean_source_title(entry.get("title", ""))
             norm_title = normalize_text(clean_title)
             if not clean_title or norm_title in seen_norm_titles:
@@ -591,7 +685,7 @@ def collect_ranked_candidates(existing_titles: list[str]) -> list[dict]:
 
             summary_raw = entry.get("summary", entry.get("description", clean_title))
             clean_summary = BeautifulSoup(summary_raw, "html.parser").get_text().strip() or clean_title
-            importance_score = score_entry_importance(clean_title, clean_summary)
+            importance_score = score_entry_importance(clean_title, clean_summary, is_world=is_world)
 
             seen_norm_titles.add(norm_title)
             candidates.append({
@@ -605,75 +699,118 @@ def collect_ranked_candidates(existing_titles: list[str]) -> list[dict]:
     return candidates
 
 
+def publish_candidate(
+    item: dict,
+    existing_titles: list[str],
+    recent_posts: list[dict],
+    is_world: bool = False,
+) -> bool:
+    clean_title = item["title"]
+    enriched_summary = fetch_article_context(item["link"], item["summary"])
+    label = "MONDE" if is_world else "LOCAL"
+
+    print(f"    [Rédaction {label} | Score {item['score']}] {clean_title}")
+    try:
+        article = rewrite_article_seo(
+            clean_title,
+            enriched_summary,
+            WP_URL,
+            recent_posts,
+            is_world=is_world,
+        )
+        cat_name = "Monde" if is_world else article["nom_categorie"]
+        cat_id = get_or_create_category(cat_name)
+
+        tag_ids = []
+        for t_name in article["mots_cles_seo"]:
+            if isinstance(t_name, str):
+                t_id = get_or_create_tag(t_name)
+                if t_id and t_id not in tag_ids:
+                    tag_ids.append(t_id)
+
+        media_id = upload_unsplash_image(
+            article["mot_cle_photo"],
+            article["titre_seo"],
+            is_world=is_world,
+        )
+        focus_keyword = next(
+            (t.strip() for t in article["mots_cles_seo"] if isinstance(t, str) and t.strip()),
+            "Monde" if is_world else "Ariège",
+        )
+
+        post_data = {
+            "title": article["titre_seo"],
+            "slug": article["slug_url"],
+            "excerpt": article["meta_description"],
+            "content": article["contenu_html"],
+            "status": "publish",
+            "categories": [cat_id],
+            "tags": tag_ids,
+            "meta": {
+                "_surerank_keyword": focus_keyword,
+                "surerank_keyword": focus_keyword,
+                "focus_keyword": focus_keyword,
+            },
+        }
+        if media_id is not None:
+            post_data["featured_media"] = media_id
+
+        res = requests.post(
+            f"{WP_URL}/wp-json/wp/v2/posts",
+            json=post_data,
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=20,
+        )
+
+        if res.status_code == 201:
+            existing_titles.append(normalize_text(article["titre_seo"]))
+            print(
+                f"    [SUCCÈS {label} ({len(article['titre_seo'])} car.)] "
+                f"Article publié dans '{cat_name}' : {article['titre_seo']}"
+            )
+            return True
+
+        print(f"    [ERREUR WP {res.status_code}] : {res.text[:300]}")
+    except Exception as e:
+        print(f"    [ERREUR TRAITEMENT {label}] : {e}")
+    return False
+
+
 def run() -> None:
     existing_titles = get_already_published_titles()
     recent_posts = get_recent_posts_for_internal_linking()
-    candidates = collect_ranked_candidates(existing_titles)
 
-    articles_created = 0
-    max_articles_per_run = 2
+    # 1. Publication quotidienne d'un article majeur dans la catégorie "Monde"
+    world_cat_id = get_or_create_category("Monde")
+    if not has_published_world_today(world_cat_id):
+        world_candidates = collect_ranked_candidates(
+            WORLD_RSS_SOURCES,
+            existing_titles,
+            is_world=True,
+            limit_per_feed=10,
+        )
+        for item in world_candidates:
+            if publish_candidate(item, existing_titles, recent_posts, is_world=True):
+                break
+    else:
+        print("    [Info Monde] Un article Monde a déjà été publié au cours des dernières 24h.")
 
-    for item in candidates:
-        if articles_created >= max_articles_per_run:
+    # 2. Publication des articles locaux (Ariège)
+    local_candidates = collect_ranked_candidates(
+        LOCAL_RSS_SOURCES,
+        existing_titles,
+        is_world=False,
+        limit_per_feed=6,
+    )
+    local_created = 0
+    max_local_per_run = 2
+
+    for item in local_candidates:
+        if local_created >= max_local_per_run:
             break
-
-        clean_title = item["title"]
-        enriched_summary = fetch_article_context(item["link"], item["summary"])
-
-        print(f"    [Rédaction Approfondie | Score {item['score']}] {clean_title}")
-        try:
-            article = rewrite_article_seo(clean_title, enriched_summary, WP_URL, recent_posts)
-            cat_id = get_or_create_category(article["nom_categorie"])
-
-            tag_ids = []
-            for t_name in article["mots_cles_seo"]:
-                if isinstance(t_name, str):
-                    t_id = get_or_create_tag(t_name)
-                    if t_id and t_id not in tag_ids:
-                        tag_ids.append(t_id)
-
-            media_id = upload_unsplash_image(article["mot_cle_photo"], article["titre_seo"])
-            focus_keyword = next(
-                (t.strip() for t in article["mots_cles_seo"] if isinstance(t, str) and t.strip()),
-                "Ariège",
-            )
-
-            post_data = {
-                "title": article["titre_seo"],
-                "slug": article["slug_url"],
-                "excerpt": article["meta_description"],
-                "content": article["contenu_html"],
-                "status": "publish",
-                "categories": [cat_id],
-                "tags": tag_ids,
-                "meta": {
-                    "_surerank_keyword": focus_keyword,
-                    "surerank_keyword": focus_keyword,
-                    "focus_keyword": focus_keyword,
-                },
-            }
-            if media_id is not None:
-                post_data["featured_media"] = media_id
-
-            res = requests.post(
-                f"{WP_URL}/wp-json/wp/v2/posts",
-                json=post_data,
-                auth=WP_AUTH,
-                headers=HEADERS_WP,
-                timeout=20,
-            )
-
-            if res.status_code == 201:
-                articles_created += 1
-                existing_titles.append(normalize_text(article["titre_seo"]))
-                print(
-                    f"    [SUCCÈS - ARTICLE APPROFONDI ({len(article['titre_seo'])} car.)] "
-                    f"Article publié : {article['titre_seo']}"
-                )
-            else:
-                print(f"    [ERREUR WP {res.status_code}] : {res.text[:300]}")
-        except Exception as e:
-            print(f"    [ERREUR TRAITEMENT] : {e}")
+        if publish_candidate(item, existing_titles, recent_posts, is_world=False):
+            local_created += 1
 
 
 if __name__ == "__main__":
