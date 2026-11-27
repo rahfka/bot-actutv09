@@ -160,18 +160,22 @@ def clean_source_title(raw_title: str) -> str:
     return title.strip()
 
 
-def format_seo_title(raw_title: str, max_len: int = MAX_TITLE_LEN) -> str:
-    """Nettoie et borne strictement le titre SEO à max_len caractères."""
-    cleaned = BeautifulSoup(raw_title or "", "html.parser").get_text()
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -–—|:;")
+MAX_TITLE_LEN = 60
+
+
+def enforce_max_chars(text: str, max_len: int = MAX_TITLE_LEN) -> str:
+    """Garantit strictement une longueur <= max_len caractères (espaces inclus)."""
+    cleaned = BeautifulSoup(text or "", "html.parser").get_text()
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -–—|:;,.")
     if len(cleaned) <= max_len:
         return cleaned
 
     cut = cleaned[:max_len].rstrip()
     last_space = cut.rfind(" ")
-    if last_space >= int(max_len * 0.65):
+    if last_space >= int(max_len * 0.6):
         cut = cut[:last_space].rstrip(" -–—|:;,.")
-    return cut[:max_len].strip()
+    result = cut[:max_len].strip(" -–—|:;,.")
+    return result if len(result) <= max_len else cleaned[:max_len].strip()
 
 
 def extract_json_object(raw_content: str) -> dict:
@@ -772,9 +776,12 @@ def publish_candidate(
             (t.strip() for t in article["mots_cles_seo"] if isinstance(t, str) and t.strip()),
             "Monde" if is_world else "Ariège",
         )
+        
+        final_title = enforce_max_chars(article["titre_seo"], MAX_TITLE_LEN)
+        assert len(final_title) <= MAX_TITLE_LEN, f"Titre trop long : {len(final_title)}"
 
         post_data = {
-            "title": article["titre_seo"],
+            "title": final_title["titre_seo"],
             "slug": article["slug_url"],
             "excerpt": article["meta_description"],
             "content": article["contenu_html"],
