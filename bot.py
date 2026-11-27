@@ -15,9 +15,11 @@ WP_APP_PASS = os.environ["WP_APP_PASS"]
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 UNSPLASH_ACCESS_KEY = os.environ.get("UNSPLASH_ACCESS_KEY", "").strip()
+INDEXNOW_KEY = os.environ.get("INDEXNOW_KEY", "").strip()
+INDEXNOW_KEY_LOCATION = os.environ.get("INDEXNOW_KEY_LOCATION", "").strip()
 
 WP_AUTH = (WP_USER, WP_APP_PASS)
-HEADERS_WP = {"User-Agent": "ActuTV09Bot/1.5"}
+HEADERS_WP = {"User-Agent": "ActuTV09Bot/1.6"}
 HEADERS_RSS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -450,6 +452,39 @@ def get_or_create_tag(tag_name: str) -> int | None:
     return None
 
 
+def notify_indexnow(post_url: str) -> None:
+    """Notifie l'API IndexNow dès la publication d'un nouvel article."""
+    if not INDEXNOW_KEY or not post_url:
+        return
+
+    parsed = urlparse(post_url)
+    host = parsed.netloc
+    if not host:
+        return
+
+    key_location = INDEXNOW_KEY_LOCATION or f"{parsed.scheme or 'https'}://{host}/{INDEXNOW_KEY}.txt"
+    payload = {
+        "host": host,
+        "key": INDEXNOW_KEY,
+        "keyLocation": key_location,
+        "urlList": [post_url],
+    }
+
+    try:
+        res = requests.post(
+            "https://api.indexnow.org/indexnow",
+            json=payload,
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            timeout=15,
+        )
+        if res.status_code in (200, 202):
+            print(f"    [IndexNow OK ({res.status_code})] URL soumise : {post_url}")
+        else:
+            print(f"    [Avertissement IndexNow {res.status_code}] {res.text[:200]}")
+    except Exception as e:
+        print(f"    [Erreur IndexNow] {e}")
+
+
 def rewrite_article_seo(
     title: str,
     summary: str,
@@ -764,11 +799,14 @@ def publish_candidate(
         )
 
         if res.status_code == 201:
+            created_post = res.json()
+            post_url = created_post.get("link", f"{WP_URL}/{article['slug_url']}/")
             existing_titles.append(normalize_text(article["titre_seo"]))
             print(
                 f"    [SUCCÈS {label} ({len(article['titre_seo'])} car.)] "
                 f"Article publié dans '{cat_name}' : {article['titre_seo']}"
             )
+            notify_indexnow(post_url)
             return True
 
         print(f"    [ERREUR WP {res.status_code}] : {res.text[:300]}")
