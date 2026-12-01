@@ -18,8 +18,14 @@ UNSPLASH_ACCESS_KEY = os.environ.get("UNSPLASH_ACCESS_KEY", "").strip()
 INDEXNOW_KEY = os.environ.get("INDEXNOW_KEY", "").strip()
 INDEXNOW_KEY_LOCATION = os.environ.get("INDEXNOW_KEY_LOCATION", "").strip()
 
+# Variables pour relier bot-actutv09 à l'orchestrateur brainbot
+BRAINBOT_URL = os.environ.get("BRAINBOT_URL", "").strip().rstrip("/")
+BRAINBOT_REPORT_PATH = os.environ.get("BRAINBOT_REPORT_PATH", "/api/report").strip()
+ORCHESTRATOR_SECRET = os.environ.get("ORCHESTRATOR_SECRET", "").strip()
+BOT_NAME = os.environ.get("BOT_NAME", "bot-actutv09").strip()
+
 WP_AUTH = (WP_USER, WP_APP_PASS)
-HEADERS_WP = {"User-Agent": "ActuTV09Bot/1.6"}
+HEADERS_WP = {"User-Agent": "ActuTV09Bot/1.7"}
 HEADERS_RSS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -142,6 +148,44 @@ LOW_IMPORTANCE_KEYWORDS = {
     "people": -4,
     "tapis rouge": -4,
 }
+
+
+def report_to_orchestrator(
+    status: str,
+    message: str,
+    details: dict | None = None,
+) -> None:
+    """Envoie le rapport d'exécution du bot vers brainbot (si configuré)."""
+    if not BRAINBOT_URL:
+        print("    [Orchestrateur] BRAINBOT_URL non défini, envoi ignoré.")
+        return
+
+    report_path = BRAINBOT_REPORT_PATH if BRAINBOT_REPORT_PATH.startswith("/") else f"/{BRAINBOT_REPORT_PATH}"
+    target_url = f"{BRAINBOT_URL}{report_path}"
+
+    headers = {"Content-Type": "application/json"}
+    if ORCHESTRATOR_SECRET:
+        headers["Authorization"] = f"Bearer {ORCHESTRATOR_SECRET}"
+        headers["X-Orchestrator-Secret"] = ORCHESTRATOR_SECRET
+
+    payload = {
+        "bot": BOT_NAME,
+        "status": status,  # "ok", "warning", "error"
+        "message": message,
+        "details": details or {},
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+    try:
+        resp = requests.post(
+            target_url,
+            json=payload,
+            headers=headers,
+            timeout=20,
+        )
+        print(f"    [Orchestrateur] Rapport envoyé ({status}) -> HTTP {resp.status_code}")
+    except Exception as exc:
+        print(f"    [Avertissement Orchestrateur] Échec envoi vers {target_url} : {exc}")
 
 
 def normalize_text(text: str) -> str:
@@ -758,7 +802,7 @@ def publish_candidate(
     existing_titles: list[str],
     recent_posts: list[dict],
     is_world: bool = False,
-) -> bool:
+) -> str | None:
     clean_title = item["title"]
     enriched_summary = fetch_article_context(item["link"], item["summary"])
     label = "MONDE" if is_world else "LOCAL"
@@ -829,17 +873,18 @@ def publish_candidate(
                 f"Article publié dans '{cat_name}' : {final_title}"
             )
             notify_indexnow(post_url)
-            return True
+            return final_title
 
         print(f"    [ERREUR WP {res.status_code}] : {res.text[:300]}")
     except Exception as e:
         print(f"    [ERREUR TRAITEMENT {label}] : {e}")
-    return False
+    return None
 
 
 def run() -> None:
     existing_titles = get_already_published_titles()
     recent_posts = get_recent_posts_for_internal_linking()
+    published_titles: list[str] = []
 
     # 1. Publication quotidienne d'un article majeur dans la catégorie "Monde"
     world_cat_id = get_or_create_category("Monde")
@@ -851,7 +896,9 @@ def run() -> None:
             limit_per_feed=10,
         )
         for item in world_candidates:
-            if publish_candidate(item, existing_titles, recent_posts, is_world=True):
+            created_title = publish_candidate(item, existing_titles, recent_posts, is_world=True)
+            if created_title:
+                published_titles.append(f"[Monde] {created_title}")
                 break
     else:
         print("    [Info Monde] Un article Monde a déjà été publié au cours des dernières 24h.")
@@ -869,9 +916,32 @@ def run() -> None:
     for item in local_candidates:
         if local_created >= max_local_per_run:
             break
-        if publish_candidate(item, existing_titles, recent_posts, is_world=False):
+        created_title = publish_candidate(item, existing_titles, recent_posts, is_world=False)
+        if created_title:
             local_created += 1
+            published_titles.append(f"[Local] {created_title}")
+
+    if published_titles:
+        summary_msg = f"{len(published_titles)} article(s) publié(s) : " + " | ".join(published_titles)
+        report_to_orchestrator(
+            "ok",
+            summary_msg,
+            {"published_count": len(published_titles), "articles": published_titles},
+        )
+    else:
+        report_to_orchestrator(
+            "ok",
+            "Exécution terminée sans nouvel article publié.",
+            {"published_count": 0},
+        )
 
 
 if __name__ == "__main__":
-    run()
+    try:
+        run()
+    except Exception as exc:
+        report_to_orchestrator(
+            "error",
+            f"Erreur critique dans bot-actutv09 : {exc}",
+        )
+        raise
