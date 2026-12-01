@@ -21,6 +21,7 @@ INDEXNOW_KEY_LOCATION = os.environ.get("INDEXNOW_KEY_LOCATION", "").strip()
 # Variables pour relier bot-actutv09 à l'orchestrateur brainbot
 BRAINBOT_URL = os.environ.get("BRAINBOT_URL", "").strip().rstrip("/")
 BRAINBOT_REPORT_PATH = os.environ.get("BRAINBOT_REPORT_PATH", "/api/report").strip()
+BRAINBOT_BOT_KEY = os.environ.get("BRAINBOT_BOT_KEY", "actu").strip()
 ORCHESTRATOR_SECRET = os.environ.get("ORCHESTRATOR_SECRET", "").strip()
 BOT_NAME = os.environ.get("BOT_NAME", "bot-actutv09").strip()
 
@@ -150,6 +151,55 @@ LOW_IMPORTANCE_KEYWORDS = {
 }
 
 
+def _orchestrator_headers() -> dict[str, str]:
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if ORCHESTRATOR_SECRET:
+        headers["Authorization"] = f"Bearer {ORCHESTRATOR_SECRET}"
+        headers["X-Orchestrator-Secret"] = ORCHESTRATOR_SECRET
+    return headers
+
+
+def request_key_from_orchestrator(provider: str, fallback_key: str = "") -> str:
+    """Récupère une clé API dans le stock central de BrainBot, avec repli sur l'env local."""
+    if BRAINBOT_URL:
+        try:
+            resp = requests.get(
+                f"{BRAINBOT_URL}/api/bots/request-key",
+                params={"provider": provider, "bot": BRAINBOT_BOT_KEY},
+                headers=_orchestrator_headers(),
+                timeout=15,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                if data.get("status") == "ok" and data.get("key"):
+                    print(f"    [Orchestrateur] Clé '{provider}' récupérée depuis BrainBot.")
+                    return str(data["key"]).strip()
+        except Exception as exc:
+            print(f"    [Avertissement Orchestrateur] Impossible de récupérer clé '{provider}' : {exc}")
+    return fallback_key
+
+
+def poll_orchestrator_commands() -> list[dict]:
+    """Récupère les ordres en attente envoyés par BrainBot à ActuTV."""
+    if not BRAINBOT_URL:
+        return []
+    try:
+        resp = requests.get(
+            f"{BRAINBOT_URL}/api/bots/{BRAINBOT_BOT_KEY}/commands",
+            headers=_orchestrator_headers(),
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            cmds = data.get("commands") or []
+            if cmds:
+                print(f"    [Orchestrateur] {len(cmds)} ordre(s) reçu(s) pour {BRAINBOT_BOT_KEY}.")
+            return cmds
+    except Exception as exc:
+        print(f"    [Avertissement Orchestrateur] Poll commandes échoué : {exc}")
+    return []
+
+
 def report_to_orchestrator(
     status: str,
     message: str,
@@ -163,11 +213,6 @@ def report_to_orchestrator(
     report_path = BRAINBOT_REPORT_PATH if BRAINBOT_REPORT_PATH.startswith("/") else f"/{BRAINBOT_REPORT_PATH}"
     target_url = f"{BRAINBOT_URL}{report_path}"
 
-    headers = {"Content-Type": "application/json"}
-    if ORCHESTRATOR_SECRET:
-        headers["Authorization"] = f"Bearer {ORCHESTRATOR_SECRET}"
-        headers["X-Orchestrator-Secret"] = ORCHESTRATOR_SECRET
-
     payload = {
         "bot": BOT_NAME,
         "status": status,  # "ok", "warning", "error"
@@ -180,7 +225,7 @@ def report_to_orchestrator(
         resp = requests.post(
             target_url,
             json=payload,
-            headers=headers,
+            headers=_orchestrator_headers(),
             timeout=20,
         )
         print(f"    [Orchestrateur] Rapport envoyé ({status}) -> HTTP {resp.status_code}")
@@ -256,25 +301,28 @@ def extract_json_object(raw_content: str) -> dict:
 
 
 def call_llm_json(prompt: str) -> str:
-    """Appelle OpenRouter en priorité, puis Groq en secours si nécessaire."""
+    """Appelle OpenRouter en priorité, puis Groq en secours si nécessaire (clés via BrainBot)."""
+    openrouter_key = request_key_from_orchestrator("openrouter", OPENROUTER_API_KEY)
+    groq_key = request_key_from_orchestrator("groq", GROQ_API_KEY)
+
     providers = []
-    if OPENROUTER_API_KEY:
+    if openrouter_key:
         providers.append({
             "name": "OpenRouter",
             "url": "https://openrouter.ai/api/v1/chat/completions",
-            "api_key": OPENROUTER_API_KEY,
-            "model": "openai/gpt-4o-mini",
+            "api_key": openrouter_key,
+            "model": "openrouter/free",
         })
-    if GROQ_API_KEY:
+    if groq_key:
         providers.append({
             "name": "Groq",
             "url": "https://api.groq.com/openai/v1/chat/completions",
-            "api_key": GROQ_API_KEY,
+            "api_key": groq_key,
             "model": "llama-3.3-70b-versatile",
         })
 
     if not providers:
-        raise RuntimeError("Aucune clé LLM configurée (OPENROUTER_API_KEY ou GROQ_API_KEY).")
+        raise RuntimeError("Aucune clé LLM disponible (BrainBot ni variables d'env).")
 
     last_error = None
     for provider in providers:
@@ -882,6 +930,10 @@ def publish_candidate(
 
 
 def run() -> None:
+    pending_commands = poll_orchestrator_commands()
+    command_names = [str(c.get("command", "")).strip() for c in pending_commands if isinstance(c, dict)]
+    force_local = any(cmd in {"generate_drafts", "publish_article", "run_now"} for cmd in command_names)
+
     existing_titles = get_already_published_titles()
     recent_posts = get_recent_posts_for_internal_linking()
     published_titles: list[str] = []
@@ -911,7 +963,7 @@ def run() -> None:
         limit_per_feed=6,
     )
     local_created = 0
-    max_local_per_run = 2
+    max_local_per_run = 3 if force_local else 2
 
     for item in local_candidates:
         if local_created >= max_local_per_run:
@@ -926,13 +978,20 @@ def run() -> None:
         report_to_orchestrator(
             "ok",
             summary_msg,
-            {"published_count": len(published_titles), "articles": published_titles},
+            {
+                "published_count": len(published_titles),
+                "articles": published_titles,
+                "executed_commands": command_names,
+            },
         )
     else:
         report_to_orchestrator(
             "ok",
             "Exécution terminée sans nouvel article publié.",
-            {"published_count": 0},
+            {
+                "published_count": 0,
+                "executed_commands": command_names,
+            },
         )
 
 
