@@ -159,6 +159,26 @@ def _orchestrator_headers() -> dict[str, str]:
     return headers
 
 
+def is_bot_active_in_orchestrator() -> bool | None:
+    """Vérifie si le bot est marqué actif dans BrainBot (None si non joignable)."""
+    if not BRAINBOT_URL:
+        return None
+    try:
+        resp = requests.get(
+            f"{BRAINBOT_URL}/api/bots/{BRAINBOT_BOT_KEY}/detail",
+            headers=_orchestrator_headers(),
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            state = data.get("state") or {}
+            if "active" in state:
+                return bool(state["active"])
+    except Exception:
+        pass
+    return None
+
+
 def request_key_from_orchestrator(provider: str, fallback_key: str = "") -> str:
     """Récupère une clé API dans le stock central de BrainBot, avec repli sur l'env local."""
     if BRAINBOT_URL:
@@ -213,11 +233,15 @@ def report_to_orchestrator(
     report_path = BRAINBOT_REPORT_PATH if BRAINBOT_REPORT_PATH.startswith("/") else f"/{BRAINBOT_REPORT_PATH}"
     target_url = f"{BRAINBOT_URL}{report_path}"
 
+    merged_details = dict(details or {})
+    if "articles" in merged_details and isinstance(merged_details["articles"], list):
+        merged_details.setdefault("published_articles", merged_details["articles"])
+
     payload = {
         "bot": BOT_NAME,
-        "status": status,  # "ok", "warning", "error"
+        "status": status,  # "ok", "en veille", "warning", "error"
         "message": message,
-        "details": details or {},
+        "details": merged_details,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -933,6 +957,16 @@ def run() -> None:
     pending_commands = poll_orchestrator_commands()
     command_names = [str(c.get("command", "")).strip() for c in pending_commands if isinstance(c, dict)]
     force_local = any(cmd in {"generate_drafts", "publish_article", "run_now"} for cmd in command_names)
+
+    bot_active = is_bot_active_in_orchestrator()
+    if bot_active is False and not force_local:
+        print("    [Orchestrateur] Bot marqué 'en veille' dans BrainBot, publication ignorée.")
+        report_to_orchestrator(
+            "en veille",
+            "Bot en veille dans BrainBot (aucune publication effectuée).",
+            {"executed_commands": command_names},
+        )
+        return
 
     existing_titles = get_already_published_titles()
     recent_posts = get_recent_posts_for_internal_linking()
