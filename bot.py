@@ -1039,7 +1039,7 @@ def run() -> None:
     remaining_daily_quota = max(0, DAILY_PUBLISH_TARGET - published_last_24h)
 
     if remaining_daily_quota <= 0 and not force_local:
-        msg = f"Quota journalier déjà atteint ({published_last_24h}/{DAILY_PUBLISH_TARGET} articles sur 24h)."
+        msg = f"Quota journalier atteint ({published_last_24h}/{DAILY_PUBLISH_TARGET} articles sur 24h, en attente d'ordre BrainBot)."
         print(f"    [Quota] {msg}")
         report_to_orchestrator(
             "ok",
@@ -1056,16 +1056,18 @@ def run() -> None:
     recent_posts = get_recent_posts_for_internal_linking()
     published_titles: list[str] = []
     max_to_publish = DAILY_PUBLISH_TARGET if force_local else remaining_daily_quota
+    effective_min_score_world = 1 if force_local else MIN_SCORE_WORLD
+    effective_min_score_local = 1 if force_local else MIN_SCORE_LOCAL
 
     # 1. Publication quotidienne d'un article majeur dans la catégorie "Monde"
     world_cat_id = get_or_create_category("Monde")
-    if len(published_titles) < max_to_publish and not has_published_world_today(world_cat_id):
+    if len(published_titles) < max_to_publish and (force_local or not has_published_world_today(world_cat_id)):
         world_candidates = collect_ranked_candidates(
             WORLD_RSS_SOURCES,
             existing_titles,
             is_world=True,
             limit_per_feed=10,
-            min_score=MIN_SCORE_WORLD,
+            min_score=effective_min_score_world,
         )
         for item in world_candidates:
             created_title = publish_candidate(item, existing_titles, recent_posts, is_world=True)
@@ -1075,13 +1077,13 @@ def run() -> None:
     elif has_published_world_today(world_cat_id):
         print("    [Info Monde] Un article Monde a déjà été publié au cours des dernières 24h.")
 
-    # 2. Publication des articles locaux (Ariège) dans la limite du quota restant
+    # 2. Publication des articles locaux (Ariège) dans la limite autorisée
     local_candidates = collect_ranked_candidates(
         LOCAL_RSS_SOURCES,
         existing_titles,
         is_world=False,
         limit_per_feed=6,
-        min_score=MIN_SCORE_LOCAL,
+        min_score=effective_min_score_local,
     )
 
     for item in local_candidates:
