@@ -26,7 +26,7 @@ ORCHESTRATOR_SECRET = os.environ.get("ORCHESTRATOR_SECRET", "").strip()
 BOT_NAME = os.environ.get("BOT_NAME", "bot-actutv09").strip()
 
 WP_AUTH = (WP_USER, WP_APP_PASS)
-HEADERS_WP = {"User-Agent": "ActuTV09Bot/1.8"}
+HEADERS_WP = {"User-Agent": "ActuTV09Bot/1.9"}
 HEADERS_RSS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -36,7 +36,7 @@ HEADERS_RSS = {
 
 MAX_TITLE_LEN = 60
 MAX_META_LEN = 155
-MIN_ARTICLE_WORDS = 380
+MIN_ARTICLE_WORDS = 360
 
 ALLOWED_CATEGORIES = [
     "Midi pyrénées",
@@ -198,7 +198,7 @@ def request_key_from_orchestrator(provider: str, fallback_key: str = "") -> str:
                     return str(data["key"]).strip()
         except Exception as exc:
             print(f"    [Avertissement Orchestrateur] Impossible de récupérer clé '{provider}' : {exc}")
-    return fallback_key
+    return (fallback_key or "").strip()
 
 
 def poll_orchestrator_commands() -> list[dict]:
@@ -241,7 +241,7 @@ def report_to_orchestrator(
 
     payload = {
         "bot": BOT_NAME,
-        "status": status,  # "ok", "en veille", "warning", "error"
+        "status": status,
         "message": message,
         "details": merged_details,
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -291,7 +291,7 @@ def enforce_max_chars(text: str, max_len: int = MAX_TITLE_LEN) -> str:
 
 
 def format_seo_title(raw_text: str, max_len: int = MAX_TITLE_LEN) -> str:
-    """Nettoie un titre SEO et applique la limite de caractères."""
+    """Nettoie un titre SEO naturel et applique la limite stricte de caractères."""
     cleaned = clean_source_title(raw_text)
     cleaned = cleaned.replace('"', "").replace("«", "").replace("»", "").strip()
     formatted = enforce_max_chars(cleaned, max_len)
@@ -304,13 +304,42 @@ def format_meta_description(raw_text: str, fallback_title: str, max_len: int = M
     """Formate une méta-description propre et bornée sans tronquer un mot."""
     cleaned = BeautifulSoup(raw_text or "", "html.parser").get_text()
     cleaned = re.sub(r"\s+", " ", cleaned).replace('"', "").strip()
-    if len(cleaned) < 80:
+    if len(cleaned) < 85:
         cleaned = (
-            f"{cleaned} Retrouvez tous les détails, le contexte et les enjeux sur Actu TV 09."
+            f"{cleaned} Tous les repères et enjeux locaux à suivre sur Actu TV 09."
             if cleaned
-            else f"Découvrez toute l'actualité sur {fallback_title} et suivez les dernières informations en direct."
+            else f"Retrouvez l'essentiel sur {fallback_title} et les dernières informations en direct."
         )
     return enforce_max_chars(cleaned, max_len)
+
+
+def sanitize_tags(raw_tags: list, is_world: bool = False) -> list[str]:
+    """Filtre et normalise les mots-clés / tags SEO (courts, propres, sans doublons)."""
+    cleaned_list: list[str] = []
+    seen = set()
+    candidates = raw_tags if isinstance(raw_tags, list) else []
+
+    for t in candidates:
+        if not isinstance(t, str):
+            continue
+        item = re.sub(r"\s+", " ", BeautifulSoup(t, "html.parser").get_text()).strip(" -–—.,;:")
+        if not item or len(item) < 2 or len(item) > 36:
+            continue
+        norm = normalize_text(item)
+        if norm in seen:
+            continue
+        seen.add(norm)
+        cleaned_list.append(item)
+        if len(cleaned_list) >= 5:
+            break
+
+    if not cleaned_list:
+        cleaned_list = (
+            ["Monde", "Actualité internationale", "Géopolitique"]
+            if is_world
+            else ["Ariège", "Pyrénées", "Actualité locale"]
+        )
+    return cleaned_list
 
 
 def count_html_words(html_content: str) -> int:
@@ -320,22 +349,41 @@ def count_html_words(html_content: str) -> int:
     return len(words)
 
 
-def ensure_internal_link_block(html_content: str, site_url: str, recent_posts: list[dict]) -> str:
-    """Garantit la présence d'un bloc de maillage interne en citation et italique."""
+def ensure_seo_structure_and_keyword(
+    html_content: str,
+    focus_keyword: str,
+    meta_description: str,
+    site_url: str,
+    recent_posts: list[dict],
+) -> str:
+    """Vérifie/renforce la présence du mot-clé principal dans l'intro, les H2 et le maillage interne."""
     content = (html_content or "").strip()
-    if "<blockquote>" in content.lower() and "<em>" in content.lower():
-        return content
+    kw = (focus_keyword or "").strip()
+    kw_norm = normalize_text(kw)
+    body_norm = normalize_text(BeautifulSoup(content, "html.parser").get_text(" ", strip=True))
 
-    if recent_posts:
-        chosen = recent_posts[0]
-        block = (
-            f'<blockquote><em>À lire aussi : <a href="{chosen["link"]}">{chosen["title"]}</a></em></blockquote>'
+    if kw and kw_norm and kw_norm not in body_norm:
+        intro_boost = (
+            f"<p><strong>{kw} :</strong> {meta_description}</p>"
         )
-    else:
-        block = (
-            f'<blockquote><em>À lire aussi : <a href="{site_url}">Toute l\'actualité sur Actu TV 09</a></em></blockquote>'
-        )
-    return f"{content}\n{block}".strip()
+        content = f"{intro_boost}\n{content}"
+
+    if kw and "<h2" not in content.lower():
+        content = f"{content}\n<h2>Ce qu'il faut retenir sur {kw}</h2>\n<p>{meta_description}</p>"
+
+    if not ("<blockquote>" in content.lower() and "<em>" in content.lower()):
+        if recent_posts:
+            chosen = recent_posts[0]
+            block = (
+                f'<blockquote><em>À lire aussi : <a href="{chosen["link"]}">{chosen["title"]}</a></em></blockquote>'
+            )
+        else:
+            block = (
+                f'<blockquote><em>À lire aussi : <a href="{site_url}">Toute l\'actualité sur Actu TV 09</a></em></blockquote>'
+            )
+        content = f"{content}\n{block}".strip()
+
+    return content
 
 
 def build_news_article_schema(
@@ -344,16 +392,19 @@ def build_news_article_schema(
     slug: str,
     site_url: str,
     section: str,
+    keywords: list[str],
+    image_url: str = "",
 ) -> str:
-    """Génère un balisage JSON-LD NewsArticle propre pour aider l'indexation."""
+    """Génère un balisage JSON-LD NewsArticle riche pour l'indexation."""
     now_iso = datetime.now(timezone.utc).isoformat()
     article_url = f"{site_url}/{slug}/"
-    schema_obj = {
+    schema_obj: dict = {
         "@context": "https://schema.org",
         "@type": "NewsArticle",
         "headline": title,
         "description": description,
         "articleSection": section,
+        "keywords": ", ".join(keywords[:5]),
         "inLanguage": "fr-FR",
         "datePublished": now_iso,
         "dateModified": now_iso,
@@ -367,6 +418,8 @@ def build_news_article_schema(
             "url": site_url,
         },
     }
+    if image_url:
+        schema_obj["image"] = [image_url]
     return f'<script type="application/ld+json">{json.dumps(schema_obj, ensure_ascii=False)}</script>'
 
 
@@ -492,7 +545,6 @@ def fetch_article_context(link: str, fallback_summary: str) -> str:
         resp = requests.get(target_url, headers=HEADERS_RSS, timeout=12, allow_redirects=True)
         resp.raise_for_status()
 
-        # Si Google News renvoie une page intermédiaire avec lien vers l'article éditeur
         if "news.google.com" in resp.url:
             soup_gn = BeautifulSoup(resp.text, "html.parser")
             for a_tag in soup_gn.find_all("a", href=True):
@@ -666,18 +718,23 @@ def get_or_create_tag(tag_name: str) -> int | None:
     return None
 
 
-def notify_indexnow(post_url: str) -> None:
+def notify_indexnow(post_url: str) -> bool:
     """Notifie l'API IndexNow dès la publication d'un nouvel article."""
     indexnow_key = request_key_from_orchestrator("indexnow", INDEXNOW_KEY)
-    if not indexnow_key or not post_url:
-        return
+    if not indexnow_key:
+        print("    [IndexNow ignoré] INDEXNOW_KEY absent (ni env ni BrainBot).")
+        return False
+    if not post_url:
+        print("    [IndexNow ignoré] post_url vide.")
+        return False
 
     parsed = urlparse(post_url)
     host = parsed.netloc
     if not host:
-        return
+        print(f"    [IndexNow ignoré] Hôte invalide dans post_url : {post_url}")
+        return False
 
-    key_location = INDEXNOW_KEY_LOCATION or f"{parsed.scheme or 'https'}://{host}/{indexnow_key}.txt"
+    key_location = (INDEXNOW_KEY_LOCATION or "").strip() or f"{parsed.scheme or 'https'}://{host}/{indexnow_key}.txt"
     payload = {
         "host": host,
         "key": indexnow_key,
@@ -693,11 +750,15 @@ def notify_indexnow(post_url: str) -> None:
             timeout=15,
         )
         if res.status_code in (200, 202):
-            print(f"    [IndexNow OK ({res.status_code})] URL soumise : {post_url}")
-        else:
-            print(f"    [Avertissement IndexNow {res.status_code}] {res.text[:200]}")
+            print(f"    [IndexNow OK ({res.status_code})] URL soumise : {post_url} (keyLocation={key_location})")
+            return True
+        print(
+            f"    [Avertissement IndexNow {res.status_code}] keyLocation={key_location} -> {res.text[:250]}"
+        )
+        return False
     except Exception as e:
         print(f"    [Erreur IndexNow] {e}")
+        return False
 
 
 def rewrite_article_seo(
@@ -725,6 +786,7 @@ def rewrite_article_seo(
         editorial_role = (
             "Tu es journaliste international et rédacteur SEO senior pour la rubrique Monde du média Actu TV 09. "
             "Traite cette actualité étrangère majeure avec clarté, rigueur géopolitique et pédagogie pour un lectorat français, "
+            "avec des phrases fluides, naturelles et bien ponctuées (jamais de suite de mots-clés bruts), "
             "sans inventer de lien artificiel avec l'Ariège."
         )
         category_instruction = '"nom_categorie": "Monde"'
@@ -732,7 +794,8 @@ def rewrite_article_seo(
     else:
         editorial_role = (
             "Tu es journaliste SEO senior et rédacteur d'actualité locale en Ariège (09) pour Actu TV 09. "
-            "Développe le contexte territorial précis en Ariège et dans les Pyrénées ainsi que les enjeux concrets pour les habitants."
+            "Rédige des phrases naturelles, fluides et grammaticalement complètes (jamais de suite de mots-clés sans verbe), "
+            "et développe le contexte territorial précis en Ariège et dans les Pyrénées ainsi que les enjeux concrets pour les habitants."
         )
         category_instruction = '"nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"'
         keywords_example = '["Mot-clé principal", "Ariège", "Commune ou lieu", "Sujet précis"]'
@@ -743,19 +806,20 @@ def rewrite_article_seo(
     Titre : {title}
     Éléments d'information : {summary}
 
-    Rédige un article journalistique complet, original, clair, factuel et optimisé pour Google Discover et le référencement naturel (SEO).
+    Rédige un article journalistique complet, original, clair, factuel et optimisé pour le référencement naturel (SEO).
 
-    Règles de qualité et d'optimisation SEO :
-    - TITRE SEO STRICTEMENT <= 60 CARACTÈRES : "titre_seo" doit impérativement compter entre 42 et 60 caractères (espaces compris), inclure le mot-clé principal et le lieu/pays concerné, sans point final ni guillemets.
-    - MÉTA-DESCRIPTION : "meta_description" doit compter entre 140 et 155 caractères, résumer l'information clé et inciter au clic avec le mot-clé principal.
+    Règles strictes d'optimisation SEO :
+    - TITRE SEO <= 60 CARACTÈRES : "titre_seo" doit faire entre 42 et 60 caractères (espaces compris), formuler un vrai titre journalistique clair avec le mot-clé principal et le lieu/pays concerné, sans point final ni guillemets.
+    - SLUG SEO : "slug_url" court, clair et pertinent contenant le mot-clé principal (ex: "ariege-nouveau-projet-foix").
+    - MÉTA-DESCRIPTION : "meta_description" entre 140 et 155 caractères, résumant l'information clé et incluant le mot-clé principal.
     - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent (pas de mention de France 24, Le Monde, La Dépêche, AFP, Reuters, etc.).
     - FIABILITÉ FACTUELLE : Appuie-toi strictement sur les faits fournis. N'invente aucune déclaration, chiffre, date ou statistique absents du contexte.
     - STRUCTURE HTML PROPRE :
-      1. Un chapô <p><strong>...</strong></p> intégrant le mot-clé principal dès les 100 premiers mots et répondant à Qui, Quoi, Où, Quand, Pourquoi.
+      1. Un chapô <p><strong>...</strong></p> intégrant le mot-clé principal dès les premiers mots et répondant à Qui, Quoi, Où, Quand, Pourquoi.
       2. Une synthèse <h2>L'essentiel à retenir</h2> suivie d'une liste <ul> de 4 points clés précis.
-      3. Au moins trois sous-titres <h2> descriptifs et informatifs (incluant des mots-clés secondaires et requêtes de recherche naturelles) suivis de paragraphes <p> clairs et aérés (sans attributs style inline).
-    - MOTS-CLÉS SEO : Fournis 4 à 5 expressions précises et pertinentes liées au sujet et au territoire/pays concerné.
-    - LONGUEUR : Rédige un article développé d'environ 650 à 850 mots utiles (minimum 500 mots).
+      3. Au moins trois sous-titres <h2> descriptifs et informatifs (incluant le mot-clé principal ou des variantes naturelles) suivis de paragraphes <p> clairs et aérés (sans attributs style inline).
+    - MOTS-CLÉS SEO : Fournis 4 à 5 expressions courtes et précises ("mots_cles_seo"), le premier étant le mot-clé principal exact.
+    - LONGUEUR : Rédige un article développé d'environ 550 à 750 mots utiles (minimum {MIN_ARTICLE_WORDS} mots).
 
     {linking_instructions}
 
@@ -783,18 +847,25 @@ def rewrite_article_seo(
     if cat_name not in ALLOWED_CATEGORIES:
         cat_name = "Midi pyrénées"
 
+    tags = sanitize_tags(article.get("mots_cles_seo"), is_world=is_world)
+    focus_keyword = tags[0]
+
+    slug_source = str(article.get("slug_url") or focus_keyword or seo_title)
     slug_url = (
-        re.sub(r"[^a-z0-9-]+", "-", normalize_text(str(article.get("slug_url") or seo_title))).strip("-")[:65]
+        re.sub(r"[^a-z0-9-]+", "-", normalize_text(slug_source)).strip("-")[:65]
         or ("actu-monde" if is_world else "actu-ariege")
     )
+
     meta_desc = format_meta_description(
         str(article.get("meta_description") or ""),
-        seo_title,
+        focus_keyword or seo_title,
         MAX_META_LEN,
     )
 
-    body_html = ensure_internal_link_block(
+    body_html = ensure_seo_structure_and_keyword(
         str(article["contenu_html"]),
+        focus_keyword,
+        meta_desc,
         site_url,
         recent_posts,
     )
@@ -802,7 +873,14 @@ def rewrite_article_seo(
     if word_count < MIN_ARTICLE_WORDS:
         raise ValueError(f"Article généré trop court ({word_count} mots < {MIN_ARTICLE_WORDS}).")
 
-    schema_script = build_news_article_schema(seo_title, meta_desc, slug_url, site_url, cat_name)
+    schema_script = build_news_article_schema(
+        seo_title,
+        meta_desc,
+        slug_url,
+        site_url,
+        cat_name,
+        tags,
+    )
 
     article["titre_seo"] = seo_title
     article["slug_url"] = slug_url
@@ -812,20 +890,16 @@ def rewrite_article_seo(
         article.get("mot_cle_photo") or ("world news diplomacy" if is_world else "pyrenees landscape")
     ).strip()
     article["nom_categorie"] = cat_name
-
-    tags = article.get("mots_cles_seo")
-    if not isinstance(tags, list) or not tags:
-        article["mots_cles_seo"] = (
-            ["Monde", "Actualité internationale"] if is_world else ["Ariège", "Actualité Ariège"]
-        )
+    article["mots_cles_seo"] = tags
+    article["focus_keyword"] = focus_keyword
 
     return article
 
 
-def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = False) -> int | None:
+def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = False) -> tuple[int | None, str]:
     unsplash_key = request_key_from_orchestrator("unsplash", UNSPLASH_ACCESS_KEY)
     if not unsplash_key:
-        return None
+        return None, ""
 
     search_url = "https://api.unsplash.com/search/photos"
     fallbacks = (
@@ -857,11 +931,11 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
             print(f"    [Avertissement Unsplash '{kw}'] {e}")
 
     if not photo:
-        return None
+        return None, ""
 
     img_url = photo.get("urls", {}).get("regular")
     if not img_url:
-        return None
+        return None, ""
 
     photographer = photo.get("user", {}).get("name", "Unsplash")
     photographer_url = photo.get("user", {}).get("links", {}).get("html", "https://unsplash.com")
@@ -883,7 +957,7 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
         img_data = img_resp.content
     except Exception as e:
         print(f"    [Erreur téléchargement image Unsplash] {e}")
-        return None
+        return None, ""
 
     filename = "actu-monde.jpg" if is_world else "actu-ariege.jpg"
     wp_media_headers = {
@@ -900,7 +974,9 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
             timeout=30,
         )
         if media_res.status_code == 201:
-            media_id = media_res.json()["id"]
+            media_json = media_res.json()
+            media_id = media_json["id"]
+            source_url = media_json.get("source_url", "")
             caption = (
                 f'Photo : <a href="{photographer_url}?utm_source=ariege_actu&utm_medium=referral" '
                 f'target="_blank" rel="noopener">{photographer}</a> / Unsplash'
@@ -912,11 +988,11 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
                 headers=HEADERS_WP,
                 timeout=15,
             )
-            return media_id
+            return media_id, source_url
         print(f"    [Erreur Upload Média WP {media_res.status_code}] {media_res.text[:200]}")
     except Exception as e:
         print(f"    [Erreur Upload Média WP] {e}")
-    return None
+    return None, ""
 
 
 def is_already_published(clean_title: str, existing_titles: list[str]) -> bool:
@@ -993,7 +1069,7 @@ def publish_candidate(
     existing_titles: list[str],
     recent_posts: list[dict],
     is_world: bool = False,
-) -> str | None:
+) -> tuple[str | None, bool]:
     clean_title = item["title"]
     enriched_summary = fetch_article_context(item["link"], item["summary"])
     label = "MONDE" if is_world else "LOCAL"
@@ -1017,15 +1093,31 @@ def publish_candidate(
                 if t_id and t_id not in tag_ids:
                     tag_ids.append(t_id)
 
-        media_id = upload_unsplash_image(
+        focus_keyword = article["focus_keyword"]
+        media_alt = f"{focus_keyword} — {article['titre_seo']}"
+        media_id, media_url = upload_unsplash_image(
             article["mot_cle_photo"],
-            article["titre_seo"],
+            media_alt,
             is_world=is_world,
         )
-        focus_keyword = next(
-            (t.strip() for t in article["mots_cles_seo"] if isinstance(t, str) and t.strip()),
-            "Monde" if is_world else "Ariège",
-        )
+
+        final_html = article["contenu_html"]
+        if media_url:
+            schema_rich = build_news_article_schema(
+                article["titre_seo"],
+                article["meta_description"],
+                article["slug_url"],
+                WP_URL,
+                cat_name,
+                article["mots_cles_seo"],
+                image_url=media_url,
+            )
+            final_html = re.sub(
+                r'<script type="application/ld\+json">.*?</script>',
+                schema_rich,
+                final_html,
+                flags=re.DOTALL,
+            )
 
         final_title = enforce_max_chars(article["titre_seo"], MAX_TITLE_LEN)
         assert len(final_title) <= MAX_TITLE_LEN, f"Titre trop long : {len(final_title)}"
@@ -1034,7 +1126,7 @@ def publish_candidate(
             "title": final_title,
             "slug": article["slug_url"],
             "excerpt": article["meta_description"],
-            "content": article["contenu_html"],
+            "content": final_html,
             "status": "publish",
             "categories": [cat_id],
             "tags": tag_ids,
@@ -1059,19 +1151,19 @@ def publish_candidate(
 
         if res.status_code == 201:
             created_post = res.json()
-            post_url = created_post.get("link", f"{WP_URL}/{article['slug_url']}/")
+            post_url = created_post.get("link") or f"{WP_URL}/{article['slug_url']}/"
             existing_titles.append(normalize_text(final_title))
             print(
-                f"    [SUCCÈS {label} ({len(final_title)} car.)] "
-                f"Article publié dans '{cat_name}' : {final_title}"
+                f"    [SUCCÈS {label} ({len(final_title)} car. | Mot-clé: '{focus_keyword}')] "
+                f"Article publié dans '{cat_name}' : {final_title} -> {post_url}"
             )
-            notify_indexnow(post_url)
-            return final_title
+            indexed_ok = notify_indexnow(post_url)
+            return final_title, indexed_ok
 
         print(f"    [ERREUR WP {res.status_code}] : {res.text[:300]}")
     except Exception as e:
         print(f"    [ERREUR TRAITEMENT {label}] : {e}")
-    return None
+    return None, False
 
 
 def run() -> None:
@@ -1092,6 +1184,7 @@ def run() -> None:
     existing_titles = get_already_published_titles()
     recent_posts = get_recent_posts_for_internal_linking()
     published_titles: list[str] = []
+    indexnow_success_count = 0
 
     # 1. Publication quotidienne d'un article majeur dans la catégorie "Monde"
     world_cat_id = get_or_create_category("Monde")
@@ -1103,9 +1196,11 @@ def run() -> None:
             limit_per_feed=10,
         )
         for item in world_candidates:
-            created_title = publish_candidate(item, existing_titles, recent_posts, is_world=True)
+            created_title, indexed_ok = publish_candidate(item, existing_titles, recent_posts, is_world=True)
             if created_title:
                 published_titles.append(f"[Monde] {created_title}")
+                if indexed_ok:
+                    indexnow_success_count += 1
                 break
     else:
         print("    [Info Monde] Un article Monde a déjà été publié au cours des dernières 24h.")
@@ -1123,18 +1218,24 @@ def run() -> None:
     for item in local_candidates:
         if local_created >= max_local_per_run:
             break
-        created_title = publish_candidate(item, existing_titles, recent_posts, is_world=False)
+        created_title, indexed_ok = publish_candidate(item, existing_titles, recent_posts, is_world=False)
         if created_title:
             local_created += 1
             published_titles.append(f"[Local] {created_title}")
+            if indexed_ok:
+                indexnow_success_count += 1
 
     if published_titles:
-        summary_msg = f"{len(published_titles)} article(s) publié(s) : " + " | ".join(published_titles)
+        summary_msg = (
+            f"{len(published_titles)} article(s) publié(s) (IndexNow OK: {indexnow_success_count}/{len(published_titles)}) : "
+            + " | ".join(published_titles)
+        )
         report_to_orchestrator(
             "ok",
             summary_msg,
             {
                 "published_count": len(published_titles),
+                "indexnow_indexed_count": indexnow_success_count,
                 "articles": published_titles,
                 "executed_commands": command_names,
             },
@@ -1145,6 +1246,7 @@ def run() -> None:
             "Exécution terminée sans nouvel article publié.",
             {
                 "published_count": 0,
+                "indexnow_indexed_count": 0,
                 "executed_commands": command_names,
             },
         )
