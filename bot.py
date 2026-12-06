@@ -26,7 +26,7 @@ ORCHESTRATOR_SECRET = os.environ.get("ORCHESTRATOR_SECRET", "").strip()
 BOT_NAME = os.environ.get("BOT_NAME", "bot-actutv09").strip()
 
 WP_AUTH = (WP_USER, WP_APP_PASS)
-HEADERS_WP = {"User-Agent": "ActuTV09Bot/1.7"}
+HEADERS_WP = {"User-Agent": "ActuTV09Bot/1.8"}
 HEADERS_RSS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -35,6 +35,10 @@ HEADERS_RSS = {
 }
 
 MAX_TITLE_LEN = 60
+MAX_META_LEN = 155
+DAILY_PUBLISH_TARGET = 3
+MIN_SCORE_LOCAL = 2
+MIN_SCORE_WORLD = 3
 
 ALLOWED_CATEGORIES = [
     "Midi pyrénées",
@@ -289,13 +293,40 @@ def enforce_max_chars(text: str, max_len: int = MAX_TITLE_LEN) -> str:
 
 
 def format_seo_title(raw_text: str, max_len: int = MAX_TITLE_LEN) -> str:
-    """Nettoie un titre ou texte SEO et applique la limite de caractères."""
+    """Nettoie un titre SEO et applique la limite de caractères."""
     cleaned = clean_source_title(raw_text)
     cleaned = cleaned.replace('"', "").replace("«", "").replace("»", "").strip()
     formatted = enforce_max_chars(cleaned, max_len)
     if formatted:
         return formatted[0].upper() + formatted[1:]
     return ""
+
+
+def format_meta_description(raw_text: str, fallback_title: str, max_len: int = MAX_META_LEN) -> str:
+    """Formate une méta-description propre et bornée sans tronquer un mot."""
+    cleaned = BeautifulSoup(raw_text or "", "html.parser").get_text()
+    cleaned = re.sub(r"\s+", " ", cleaned).replace('"', "").strip()
+    if not cleaned:
+        cleaned = f"Découvrez toute l'actualité sur {fallback_title} et suivez les dernières informations en direct."
+    return enforce_max_chars(cleaned, max_len)
+
+
+def ensure_internal_link_block(html_content: str, site_url: str, recent_posts: list[dict]) -> str:
+    """Garantit la présence d'un bloc de maillage interne en citation et italique."""
+    content = html_content or ""
+    if "<blockquote>" in content.lower() and "<em>" in content.lower():
+        return content
+
+    if recent_posts:
+        chosen = recent_posts[0]
+        block = (
+            f'<blockquote><em>À lire aussi : <a href="{chosen["link"]}">{chosen["title"]}</a></em></blockquote>'
+        )
+    else:
+        block = (
+            f'<blockquote><em>À lire aussi : <a href="{site_url}">Toute l\'actualité sur Actu TV 09</a></em></blockquote>'
+        )
+    return f"{content}\n{block}".strip()
 
 
 def extract_json_object(raw_content: str) -> dict:
@@ -359,7 +390,7 @@ def call_llm_json(prompt: str) -> str:
                 "model": provider["model"],
                 "messages": [{"role": "user", "content": prompt}],
                 "response_format": {"type": "json_object"},
-                "temperature": 0.55,
+                "temperature": 0.45,
             }
             response = requests.post(
                 provider["url"],
@@ -469,6 +500,28 @@ def get_already_published_titles() -> list[str]:
     except Exception as e:
         print(f"    [Erreur WP Titres] {e}")
     return []
+
+
+def get_published_count_last_24h() -> int:
+    """Compte les articles publiés sur WordPress au cours des dernières 24 heures."""
+    since_iso = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+    try:
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/posts",
+            params={
+                "after": since_iso,
+                "per_page": 50,
+                "status": "publish",
+            },
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=15,
+        )
+        if res.status_code == 200 and isinstance(res.json(), list):
+            return len(res.json())
+    except Exception as e:
+        print(f"    [Avertissement quota 24h] {e}")
+    return 0
 
 
 def get_recent_posts_for_internal_linking() -> list[dict]:
@@ -693,7 +746,16 @@ def rewrite_article_seo(
         re.sub(r"[^a-z0-9-]+", "-", normalize_text(str(article.get("slug_url") or seo_title))).strip("-")[:65]
         or ("actu-monde" if is_world else "actu-ariege")
     )
-    article["meta_description"] = format_seo_title(str(article.get("meta_description") or ""), 155)
+    article["meta_description"] = format_meta_description(
+        str(article.get("meta_description") or ""),
+        seo_title,
+        MAX_META_LEN,
+    )
+    article["contenu_html"] = ensure_internal_link_block(
+        str(article["contenu_html"]),
+        site_url,
+        recent_posts,
+    )
     article["mot_cle_photo"] = str(
         article.get("mot_cle_photo") or ("world news diplomacy" if is_world else "pyrenees landscape")
     ).strip()
@@ -826,6 +888,7 @@ def collect_ranked_candidates(
     existing_titles: list[str],
     is_world: bool = False,
     limit_per_feed: int = 6,
+    min_score: int = 0,
 ) -> list[dict]:
     """Collecte les entrées RSS, filtre les doublons et trie par score d'importance."""
     seen_norm_titles = set(existing_titles)
@@ -856,6 +919,10 @@ def collect_ranked_candidates(
             summary_raw = entry.get("summary", entry.get("description", clean_title))
             clean_summary = BeautifulSoup(summary_raw, "html.parser").get_text().strip() or clean_title
             importance_score = score_entry_importance(clean_title, clean_summary, is_world=is_world)
+
+            if importance_score < min_score:
+                print(f"    [Ignoré - score {importance_score} < {min_score}] {clean_title}")
+                continue
 
             seen_norm_titles.add(norm_title)
             candidates.append({
@@ -968,43 +1035,60 @@ def run() -> None:
         )
         return
 
+    published_last_24h = get_published_count_last_24h()
+    remaining_daily_quota = max(0, DAILY_PUBLISH_TARGET - published_last_24h)
+
+    if remaining_daily_quota <= 0 and not force_local:
+        msg = f"Quota journalier déjà atteint ({published_last_24h}/{DAILY_PUBLISH_TARGET} articles sur 24h)."
+        print(f"    [Quota] {msg}")
+        report_to_orchestrator(
+            "ok",
+            msg,
+            {
+                "published_count": 0,
+                "published_last_24h": published_last_24h,
+                "executed_commands": command_names,
+            },
+        )
+        return
+
     existing_titles = get_already_published_titles()
     recent_posts = get_recent_posts_for_internal_linking()
     published_titles: list[str] = []
+    max_to_publish = DAILY_PUBLISH_TARGET if force_local else remaining_daily_quota
 
     # 1. Publication quotidienne d'un article majeur dans la catégorie "Monde"
     world_cat_id = get_or_create_category("Monde")
-    if not has_published_world_today(world_cat_id):
+    if len(published_titles) < max_to_publish and not has_published_world_today(world_cat_id):
         world_candidates = collect_ranked_candidates(
             WORLD_RSS_SOURCES,
             existing_titles,
             is_world=True,
             limit_per_feed=10,
+            min_score=MIN_SCORE_WORLD,
         )
         for item in world_candidates:
             created_title = publish_candidate(item, existing_titles, recent_posts, is_world=True)
             if created_title:
                 published_titles.append(f"[Monde] {created_title}")
                 break
-    else:
+    elif has_published_world_today(world_cat_id):
         print("    [Info Monde] Un article Monde a déjà été publié au cours des dernières 24h.")
 
-    # 2. Publication des articles locaux (Ariège)
+    # 2. Publication des articles locaux (Ariège) dans la limite du quota restant
     local_candidates = collect_ranked_candidates(
         LOCAL_RSS_SOURCES,
         existing_titles,
         is_world=False,
         limit_per_feed=6,
+        min_score=MIN_SCORE_LOCAL,
     )
-    local_created = 0
-    max_local_per_run = 3 if force_local else 2
 
     for item in local_candidates:
-        if local_created >= max_local_per_run:
+        if len(published_titles) >= max_to_publish:
             break
         created_title = publish_candidate(item, existing_titles, recent_posts, is_world=False)
         if created_title:
-            local_created += 1
             published_titles.append(f"[Local] {created_title}")
 
     if published_titles:
@@ -1014,6 +1098,7 @@ def run() -> None:
             summary_msg,
             {
                 "published_count": len(published_titles),
+                "published_last_24h": published_last_24h + len(published_titles),
                 "articles": published_titles,
                 "executed_commands": command_names,
             },
@@ -1024,6 +1109,7 @@ def run() -> None:
             "Exécution terminée sans nouvel article publié.",
             {
                 "published_count": 0,
+                "published_last_24h": published_last_24h,
                 "executed_commands": command_names,
             },
         )
