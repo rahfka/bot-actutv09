@@ -36,9 +36,7 @@ HEADERS_RSS = {
 
 MAX_TITLE_LEN = 60
 MAX_META_LEN = 155
-DAILY_PUBLISH_TARGET = 3
-MIN_SCORE_LOCAL = 2
-MIN_SCORE_WORLD = 3
+MIN_ARTICLE_WORDS = 380
 
 ALLOWED_CATEGORIES = [
     "Midi pyrénées",
@@ -139,19 +137,19 @@ WORLD_HIGH_IMPORTANCE_KEYWORDS = {
 }
 
 LOW_IMPORTANCE_KEYWORDS = {
-    "horoscope": -5,
-    "loto": -5,
-    "euromillions": -5,
-    "programme tv": -5,
-    "necrologie": -3,
-    "obseques": -3,
-    "chien perdu": -4,
-    "chat perdu": -4,
-    "vide-grenier": -2,
-    "brocante": -2,
-    "quiz": -4,
-    "people": -4,
-    "tapis rouge": -4,
+    "horoscope": -6,
+    "loto": -6,
+    "euromillions": -6,
+    "programme tv": -6,
+    "necrologie": -4,
+    "obseques": -4,
+    "chien perdu": -5,
+    "chat perdu": -5,
+    "vide-grenier": -3,
+    "brocante": -3,
+    "quiz": -5,
+    "people": -5,
+    "tapis rouge": -5,
 }
 
 
@@ -306,14 +304,25 @@ def format_meta_description(raw_text: str, fallback_title: str, max_len: int = M
     """Formate une méta-description propre et bornée sans tronquer un mot."""
     cleaned = BeautifulSoup(raw_text or "", "html.parser").get_text()
     cleaned = re.sub(r"\s+", " ", cleaned).replace('"', "").strip()
-    if not cleaned:
-        cleaned = f"Découvrez toute l'actualité sur {fallback_title} et suivez les dernières informations en direct."
+    if len(cleaned) < 80:
+        cleaned = (
+            f"{cleaned} Retrouvez tous les détails, le contexte et les enjeux sur Actu TV 09."
+            if cleaned
+            else f"Découvrez toute l'actualité sur {fallback_title} et suivez les dernières informations en direct."
+        )
     return enforce_max_chars(cleaned, max_len)
+
+
+def count_html_words(html_content: str) -> int:
+    """Compte le nombre de mots utiles dans un contenu HTML."""
+    plain = BeautifulSoup(html_content or "", "html.parser").get_text(" ", strip=True)
+    words = [w for w in re.split(r"\s+", plain) if len(w) >= 2]
+    return len(words)
 
 
 def ensure_internal_link_block(html_content: str, site_url: str, recent_posts: list[dict]) -> str:
     """Garantit la présence d'un bloc de maillage interne en citation et italique."""
-    content = html_content or ""
+    content = (html_content or "").strip()
     if "<blockquote>" in content.lower() and "<em>" in content.lower():
         return content
 
@@ -327,6 +336,38 @@ def ensure_internal_link_block(html_content: str, site_url: str, recent_posts: l
             f'<blockquote><em>À lire aussi : <a href="{site_url}">Toute l\'actualité sur Actu TV 09</a></em></blockquote>'
         )
     return f"{content}\n{block}".strip()
+
+
+def build_news_article_schema(
+    title: str,
+    description: str,
+    slug: str,
+    site_url: str,
+    section: str,
+) -> str:
+    """Génère un balisage JSON-LD NewsArticle propre pour aider l'indexation."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    article_url = f"{site_url}/{slug}/"
+    schema_obj = {
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        "headline": title,
+        "description": description,
+        "articleSection": section,
+        "inLanguage": "fr-FR",
+        "datePublished": now_iso,
+        "dateModified": now_iso,
+        "mainEntityOfPage": {
+            "@type": "WebPage",
+            "@id": article_url,
+        },
+        "publisher": {
+            "@type": "NewsMediaOrganization",
+            "name": "Actu TV 09",
+            "url": site_url,
+        },
+    }
+    return f'<script type="application/ld+json">{json.dumps(schema_obj, ensure_ascii=False)}</script>'
 
 
 def extract_json_object(raw_content: str) -> dict:
@@ -427,33 +468,48 @@ def resolve_candidate_url(raw_link: str) -> str:
     return raw_link
 
 
+def _extract_paragraphs_from_html(html_text: str) -> list[str]:
+    soup = BeautifulSoup(html_text, "html.parser")
+    for tag in soup(["script", "style", "nav", "header", "footer", "aside", "noscript", "form"]):
+        tag.decompose()
+    container = soup.find("article") or soup.find("main") or soup.body
+    if not container:
+        return []
+    paragraphs = [
+        re.sub(r"\s+", " ", p.get_text(" ", strip=True)).strip()
+        for p in container.find_all("p")
+    ]
+    return [p for p in paragraphs if len(p) >= 45]
+
+
 def fetch_article_context(link: str, fallback_summary: str) -> str:
-    """Récupère un extrait de texte de la page source pour enrichir le contexte factuel."""
+    """Récupère un extrait de texte de la page source (y compris après redirection Google News)."""
     target_url = resolve_candidate_url(link)
-    if not target_url or "news.google.com" in target_url:
+    if not target_url:
         return fallback_summary
 
     try:
-        resp = requests.get(target_url, headers=HEADERS_RSS, timeout=12)
+        resp = requests.get(target_url, headers=HEADERS_RSS, timeout=12, allow_redirects=True)
         resp.raise_for_status()
-        soup = BeautifulSoup(resp.text, "html.parser")
 
-        for tag in soup(["script", "style", "nav", "header", "footer", "aside", "noscript", "form"]):
-            tag.decompose()
+        # Si Google News renvoie une page intermédiaire avec lien vers l'article éditeur
+        if "news.google.com" in resp.url:
+            soup_gn = BeautifulSoup(resp.text, "html.parser")
+            for a_tag in soup_gn.find_all("a", href=True):
+                href = a_tag["href"]
+                if href.startswith("http") and "google." not in href:
+                    resp = requests.get(href, headers=HEADERS_RSS, timeout=12, allow_redirects=True)
+                    resp.raise_for_status()
+                    break
 
-        container = soup.find("article") or soup.find("main") or soup.body
-        if not container:
+        if "news.google.com" in resp.url:
             return fallback_summary
 
-        paragraphs = [
-            re.sub(r"\s+", " ", p.get_text(" ", strip=True)).strip()
-            for p in container.find_all("p")
-        ]
-        meaningful = [p for p in paragraphs if len(p) >= 45]
+        meaningful = _extract_paragraphs_from_html(resp.text)
         if not meaningful:
             return fallback_summary
 
-        extracted = "\n".join(meaningful[:12])[:3500]
+        extracted = "\n".join(meaningful[:14])[:4000]
         return f"{fallback_summary}\n\nExtrait du contexte source :\n{extracted}".strip()
     except Exception:
         return fallback_summary
@@ -500,28 +556,6 @@ def get_already_published_titles() -> list[str]:
     except Exception as e:
         print(f"    [Erreur WP Titres] {e}")
     return []
-
-
-def get_published_count_last_24h() -> int:
-    """Compte les articles publiés sur WordPress au cours des dernières 24 heures."""
-    since_iso = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-    try:
-        res = requests.get(
-            f"{WP_URL}/wp-json/wp/v2/posts",
-            params={
-                "after": since_iso,
-                "per_page": 50,
-                "status": "publish",
-            },
-            auth=WP_AUTH,
-            headers=HEADERS_WP,
-            timeout=15,
-        )
-        if res.status_code == 200 and isinstance(res.json(), list):
-            return len(res.json())
-    except Exception as e:
-        print(f"    [Avertissement quota 24h] {e}")
-    return 0
 
 
 def get_recent_posts_for_internal_linking() -> list[dict]:
@@ -634,7 +668,8 @@ def get_or_create_tag(tag_name: str) -> int | None:
 
 def notify_indexnow(post_url: str) -> None:
     """Notifie l'API IndexNow dès la publication d'un nouvel article."""
-    if not INDEXNOW_KEY or not post_url:
+    indexnow_key = request_key_from_orchestrator("indexnow", INDEXNOW_KEY)
+    if not indexnow_key or not post_url:
         return
 
     parsed = urlparse(post_url)
@@ -642,10 +677,10 @@ def notify_indexnow(post_url: str) -> None:
     if not host:
         return
 
-    key_location = INDEXNOW_KEY_LOCATION or f"{parsed.scheme or 'https'}://{host}/{INDEXNOW_KEY}.txt"
+    key_location = INDEXNOW_KEY_LOCATION or f"{parsed.scheme or 'https'}://{host}/{indexnow_key}.txt"
     payload = {
         "host": host,
-        "key": INDEXNOW_KEY,
+        "key": indexnow_key,
         "keyLocation": key_location,
         "urlList": [post_url],
     }
@@ -688,7 +723,7 @@ def rewrite_article_seo(
 
     if is_world:
         editorial_role = (
-            "Tu es journaliste international et rédacteur SEO pour la rubrique Monde du média Actu TV 09. "
+            "Tu es journaliste international et rédacteur SEO senior pour la rubrique Monde du média Actu TV 09. "
             "Traite cette actualité étrangère majeure avec clarté, rigueur géopolitique et pédagogie pour un lectorat français, "
             "sans inventer de lien artificiel avec l'Ariège."
         )
@@ -696,8 +731,8 @@ def rewrite_article_seo(
         keywords_example = '["Mot-clé principal", "Pays ou région concernée", "Actualité internationale", "Enjeu géopolitique"]'
     else:
         editorial_role = (
-            "Tu es journaliste SEO et rédacteur d'actualité locale en Ariège (09) pour Actu TV 09. "
-            "Développe le contexte territorial en Ariège et dans les Pyrénées ainsi que les enjeux concrets pour les habitants."
+            "Tu es journaliste SEO senior et rédacteur d'actualité locale en Ariège (09) pour Actu TV 09. "
+            "Développe le contexte territorial précis en Ariège et dans les Pyrénées ainsi que les enjeux concrets pour les habitants."
         )
         category_instruction = '"nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"'
         keywords_example = '["Mot-clé principal", "Ariège", "Commune ou lieu", "Sujet précis"]'
@@ -708,16 +743,19 @@ def rewrite_article_seo(
     Titre : {title}
     Éléments d'information : {summary}
 
-    Rédige un article original, clair, factuel et optimisé pour le référencement naturel (SEO).
+    Rédige un article journalistique complet, original, clair, factuel et optimisé pour Google Discover et le référencement naturel (SEO).
 
     Règles de qualité et d'optimisation SEO :
-    - TITRE SEO STRICTEMENT <= 60 CARACTÈRES : "titre_seo" doit impérativement compter entre 42 et 60 caractères (espaces compris), inclure le mot-clé principal et le lieu/pays concerné si possible, sans ponctuation superflue.
-    - MÉTA-DESCRIPTION : "meta_description" doit compter entre 140 et 155 caractères, résumer l'information et inciter au clic avec le mot-clé principal.
+    - TITRE SEO STRICTEMENT <= 60 CARACTÈRES : "titre_seo" doit impérativement compter entre 42 et 60 caractères (espaces compris), inclure le mot-clé principal et le lieu/pays concerné, sans point final ni guillemets.
+    - MÉTA-DESCRIPTION : "meta_description" doit compter entre 140 et 155 caractères, résumer l'information clé et inciter au clic avec le mot-clé principal.
     - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent (pas de mention de France 24, Le Monde, La Dépêche, AFP, Reuters, etc.).
     - FIABILITÉ FACTUELLE : Appuie-toi strictement sur les faits fournis. N'invente aucune déclaration, chiffre, date ou statistique absents du contexte.
-    - STRUCTURE HTML PROPRE : Commence par un chapô <p><strong>...</strong></p> intégrant le mot-clé principal dès les 100 premiers mots, suivi d'une liste <ul> de 4 points clés ("L'essentiel"), puis d'au moins trois sous-titres <h2> descriptifs (incluant des mots-clés secondaires) et de paragraphes <p> aérés (sans attributs style inline).
+    - STRUCTURE HTML PROPRE :
+      1. Un chapô <p><strong>...</strong></p> intégrant le mot-clé principal dès les 100 premiers mots et répondant à Qui, Quoi, Où, Quand, Pourquoi.
+      2. Une synthèse <h2>L'essentiel à retenir</h2> suivie d'une liste <ul> de 4 points clés précis.
+      3. Au moins trois sous-titres <h2> descriptifs et informatifs (incluant des mots-clés secondaires et requêtes de recherche naturelles) suivis de paragraphes <p> clairs et aérés (sans attributs style inline).
     - MOTS-CLÉS SEO : Fournis 4 à 5 expressions précises et pertinentes liées au sujet et au territoire/pays concerné.
-    - LONGUEUR : Vise environ 650 à 850 mots utiles.
+    - LONGUEUR : Rédige un article développé d'environ 650 à 850 mots utiles (minimum 500 mots).
 
     {linking_instructions}
 
@@ -741,25 +779,39 @@ def rewrite_article_seo(
     if not seo_title:
         seo_title = format_seo_title(title, MAX_TITLE_LEN)
 
-    article["titre_seo"] = seo_title
-    article["slug_url"] = (
+    cat_name = "Monde" if is_world else str(article.get("nom_categorie") or "Midi pyrénées").strip()
+    if cat_name not in ALLOWED_CATEGORIES:
+        cat_name = "Midi pyrénées"
+
+    slug_url = (
         re.sub(r"[^a-z0-9-]+", "-", normalize_text(str(article.get("slug_url") or seo_title))).strip("-")[:65]
         or ("actu-monde" if is_world else "actu-ariege")
     )
-    article["meta_description"] = format_meta_description(
+    meta_desc = format_meta_description(
         str(article.get("meta_description") or ""),
         seo_title,
         MAX_META_LEN,
     )
-    article["contenu_html"] = ensure_internal_link_block(
+
+    body_html = ensure_internal_link_block(
         str(article["contenu_html"]),
         site_url,
         recent_posts,
     )
+    word_count = count_html_words(body_html)
+    if word_count < MIN_ARTICLE_WORDS:
+        raise ValueError(f"Article généré trop court ({word_count} mots < {MIN_ARTICLE_WORDS}).")
+
+    schema_script = build_news_article_schema(seo_title, meta_desc, slug_url, site_url, cat_name)
+
+    article["titre_seo"] = seo_title
+    article["slug_url"] = slug_url
+    article["meta_description"] = meta_desc
+    article["contenu_html"] = f"{body_html}\n{schema_script}"
     article["mot_cle_photo"] = str(
         article.get("mot_cle_photo") or ("world news diplomacy" if is_world else "pyrenees landscape")
     ).strip()
-    article["nom_categorie"] = "Monde" if is_world else str(article.get("nom_categorie") or "Midi pyrénées").strip()
+    article["nom_categorie"] = cat_name
 
     tags = article.get("mots_cles_seo")
     if not isinstance(tags, list) or not tags:
@@ -771,7 +823,8 @@ def rewrite_article_seo(
 
 
 def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = False) -> int | None:
-    if not UNSPLASH_ACCESS_KEY:
+    unsplash_key = request_key_from_orchestrator("unsplash", UNSPLASH_ACCESS_KEY)
+    if not unsplash_key:
         return None
 
     search_url = "https://api.unsplash.com/search/photos"
@@ -791,7 +844,7 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
                     "query": kw,
                     "per_page": 1,
                     "orientation": "landscape",
-                    "client_id": UNSPLASH_ACCESS_KEY,
+                    "client_id": unsplash_key,
                 },
                 timeout=15,
             )
@@ -818,7 +871,7 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
         try:
             requests.get(
                 download_location,
-                params={"client_id": UNSPLASH_ACCESS_KEY},
+                params={"client_id": unsplash_key},
                 timeout=10,
             )
         except Exception as e:
@@ -888,9 +941,8 @@ def collect_ranked_candidates(
     existing_titles: list[str],
     is_world: bool = False,
     limit_per_feed: int = 6,
-    min_score: int = 0,
 ) -> list[dict]:
-    """Collecte les entrées RSS, filtre les doublons et trie par score d'importance."""
+    """Collecte les entrées RSS, filtre les doublons et les sujets faibles, et trie par importance."""
     seen_norm_titles = set(existing_titles)
     candidates = []
 
@@ -920,8 +972,8 @@ def collect_ranked_candidates(
             clean_summary = BeautifulSoup(summary_raw, "html.parser").get_text().strip() or clean_title
             importance_score = score_entry_importance(clean_title, clean_summary, is_world=is_world)
 
-            if importance_score < min_score:
-                print(f"    [Ignoré - score {importance_score} < {min_score}] {clean_title}")
+            if importance_score < 0:
+                print(f"    [Ignoré - sujet faible (score {importance_score})] {clean_title}")
                 continue
 
             seen_norm_titles.add(norm_title)
@@ -990,6 +1042,8 @@ def publish_candidate(
                 "_surerank_keyword": focus_keyword,
                 "surerank_keyword": focus_keyword,
                 "focus_keyword": focus_keyword,
+                "_surerank_description": article["meta_description"],
+                "surerank_description": article["meta_description"],
             },
         }
         if media_id is not None:
@@ -1035,62 +1089,43 @@ def run() -> None:
         )
         return
 
-    published_last_24h = get_published_count_last_24h()
-    remaining_daily_quota = max(0, DAILY_PUBLISH_TARGET - published_last_24h)
-
-    if remaining_daily_quota <= 0 and not force_local:
-        msg = f"Quota journalier atteint ({published_last_24h}/{DAILY_PUBLISH_TARGET} articles sur 24h, en attente d'ordre BrainBot)."
-        print(f"    [Quota] {msg}")
-        report_to_orchestrator(
-            "ok",
-            msg,
-            {
-                "published_count": 0,
-                "published_last_24h": published_last_24h,
-                "executed_commands": command_names,
-            },
-        )
-        return
-
     existing_titles = get_already_published_titles()
     recent_posts = get_recent_posts_for_internal_linking()
     published_titles: list[str] = []
-    max_to_publish = DAILY_PUBLISH_TARGET if force_local else remaining_daily_quota
-    effective_min_score_world = 1 if force_local else MIN_SCORE_WORLD
-    effective_min_score_local = 1 if force_local else MIN_SCORE_LOCAL
 
     # 1. Publication quotidienne d'un article majeur dans la catégorie "Monde"
     world_cat_id = get_or_create_category("Monde")
-    if len(published_titles) < max_to_publish and (force_local or not has_published_world_today(world_cat_id)):
+    if not has_published_world_today(world_cat_id):
         world_candidates = collect_ranked_candidates(
             WORLD_RSS_SOURCES,
             existing_titles,
             is_world=True,
             limit_per_feed=10,
-            min_score=effective_min_score_world,
         )
         for item in world_candidates:
             created_title = publish_candidate(item, existing_titles, recent_posts, is_world=True)
             if created_title:
                 published_titles.append(f"[Monde] {created_title}")
                 break
-    elif has_published_world_today(world_cat_id):
+    else:
         print("    [Info Monde] Un article Monde a déjà été publié au cours des dernières 24h.")
 
-    # 2. Publication des articles locaux (Ariège) dans la limite autorisée
+    # 2. Publication des articles locaux (Ariège)
     local_candidates = collect_ranked_candidates(
         LOCAL_RSS_SOURCES,
         existing_titles,
         is_world=False,
         limit_per_feed=6,
-        min_score=effective_min_score_local,
     )
+    local_created = 0
+    max_local_per_run = 3 if force_local else 2
 
     for item in local_candidates:
-        if len(published_titles) >= max_to_publish:
+        if local_created >= max_local_per_run:
             break
         created_title = publish_candidate(item, existing_titles, recent_posts, is_world=False)
         if created_title:
+            local_created += 1
             published_titles.append(f"[Local] {created_title}")
 
     if published_titles:
@@ -1100,7 +1135,6 @@ def run() -> None:
             summary_msg,
             {
                 "published_count": len(published_titles),
-                "published_last_24h": published_last_24h + len(published_titles),
                 "articles": published_titles,
                 "executed_commands": command_names,
             },
@@ -1111,7 +1145,6 @@ def run() -> None:
             "Exécution terminée sans nouvel article publié.",
             {
                 "published_count": 0,
-                "published_last_24h": published_last_24h,
                 "executed_commands": command_names,
             },
         )
