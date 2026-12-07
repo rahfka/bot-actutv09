@@ -1,8 +1,6 @@
 from datetime import datetime, timedelta, timezone
-from difflib import SequenceMatcher
 import json
 import os
-import random
 import re
 import unicodedata
 from urllib.parse import parse_qs, unquote, urlparse
@@ -39,65 +37,6 @@ HEADERS_RSS = {
 MAX_TITLE_LEN = 60
 MAX_META_LEN = 155
 MIN_ARTICLE_WORDS = 360
-
-
-# --- Garde-fous qualité (tous réglables par variables d'environnement) ---
-# MIN_CONTEXT_CHARS          : nb minimal de caractères extraits de la page source (0 = contrôle désactivé)
-# MAX_UNSUPPORTED_NUMBERS    : nb max de chiffres de l'article absents de la source (-1 = contrôle désactivé)
-# MIN_LOCAL_SCORE            : score d'importance minimal pour un article local
-# MIN_WORLD_SCORE            : score d'importance minimal pour un article Monde
-# MAX_ATTEMPTS_PER_SECTION   : nb max de candidats essayés par exécution et par rubrique (Monde / Local)
-# LLM_PROVIDER_ORDER         : ordre des fournisseurs LLM, ex. "groq,openrouter"
-# OPENROUTER_MODEL           : modèle OpenRouter (par défaut "openrouter/free")
-# LLM_TEMPERATURE            : température du modèle (par défaut 0.35)
-def _env_int(name: str, default: int) -> int:
-    try:
-        return int((os.environ.get(name, "") or "").strip() or default)
-    except ValueError:
-        return default
-
-
-def _env_float(name: str, default: float) -> float:
-    try:
-        return float((os.environ.get(name, "") or "").strip() or default)
-    except ValueError:
-        return default
-
-
-MIN_CONTEXT_CHARS = _env_int("MIN_CONTEXT_CHARS", 800)
-MAX_UNSUPPORTED_NUMBERS = _env_int("MAX_UNSUPPORTED_NUMBERS", 0)
-MIN_LOCAL_SCORE = _env_int("MIN_LOCAL_SCORE", 2)
-MIN_WORLD_SCORE = _env_int("MIN_WORLD_SCORE", 0)
-MAX_ATTEMPTS_PER_SECTION = _env_int("MAX_ATTEMPTS_PER_SECTION", 12)
-LLM_PROVIDER_ORDER = [
-    p.strip().lower()
-    for p in (os.environ.get("LLM_PROVIDER_ORDER", "groq,openrouter") or "").split(",")
-    if p.strip()
-]
-OPENROUTER_MODEL = (os.environ.get("OPENROUTER_MODEL", "") or "").strip() or "openrouter/free"
-LLM_TEMPERATURE = _env_float("LLM_TEMPERATURE", 0.35)
-
-# Similarité (0 à 1) au-delà de laquelle deux titres sont considérés comme le même sujet
-TITLE_SIMILARITY_THRESHOLD = 0.7
-CONTEXT_MARKER = "Extrait du contexte source :"
-
-# Compteurs des articles écartés pendant l'exécution (envoyés à brainbot dans le rapport)
-SKIP_STATS: dict[str, int] = {
-    "contexte_insuffisant": 0,
-    "chiffres_non_sources": 0,
-    "article_trop_court": 0,
-    "doublons_similaires": 0,
-    "score_trop_faible": 0,
-}
-
-
-class ArticleRejected(ValueError):
-    """Article écarté volontairement par un contrôle qualité (ce n'est pas une panne technique)."""
-
-    def __init__(self, reason: str, message: str):
-        super().__init__(message)
-        self.reason = reason
-
 
 ALLOWED_CATEGORIES = [
     "Midi pyrénées",
@@ -410,61 +349,12 @@ def count_html_words(html_content: str) -> int:
     return len(words)
 
 
-def extract_numbers(text: str) -> set[str]:
-    """Extrait les nombres d'un texte (séparateurs de milliers et virgule décimale normalisés)."""
-    cleaned = (text or "").replace("\u00a0", " ").replace("\u202f", " ")
-    cleaned = re.sub(r"(?<=\d) (?=\d{3}(?!\d))", "", cleaned)
-    return {
-        number.replace(",", ".")
-        for number in re.findall(r"\d+(?:[.,]\d+)?", cleaned)
-        if len(number) >= 2
-    }
-
-
-def find_unsupported_numbers(article_html: str, source_text: str) -> list[str]:
-    """Liste les nombres présents dans l'article (hors bloc 'À lire aussi') mais absents de la source."""
-    soup = BeautifulSoup(article_html or "", "html.parser")
-    for tag in soup(["blockquote", "script", "style"]):
-        tag.decompose()
-    article_numbers = extract_numbers(soup.get_text(" ", strip=True))
-    current_year = datetime.now(timezone.utc).year
-    allowed = {"09", str(current_year), str(current_year - 1)}
-    return sorted(article_numbers - extract_numbers(source_text) - allowed)
-
-
-RELATED_POST_STOPWORDS = {
-    "dans", "pour", "avec", "plus", "cette", "sont", "vers", "chez", "entre", "apres",
-    "avant", "sous", "leur", "leurs", "comme", "aussi", "tout", "tous", "mais", "dont",
-    "quoi", "elle", "elles", "nous", "vous", "ariege",
-}
-
-
-def _significant_words(text: str) -> set[str]:
-    """Mots de 4 lettres et plus (sans accents), hors mots vides, pour comparer des sujets."""
-    return {w for w in re.findall(r"[a-z0-9]{4,}", normalize_text(text)) if w not in RELATED_POST_STOPWORDS}
-
-
-def pick_related_post(recent_posts: list[dict], reference_text: str) -> dict | None:
-    """Choisit l'article récent le plus proche du sujet (par mots communs), sinon le plus récent."""
-    if not recent_posts:
-        return None
-    ref_words = _significant_words(reference_text)
-    best = recent_posts[0]
-    best_overlap = 0
-    for post in recent_posts:
-        overlap = len(ref_words & _significant_words(post.get("title", "")))
-        if overlap > best_overlap:
-            best, best_overlap = post, overlap
-    return best
-
-
 def ensure_seo_structure_and_keyword(
     html_content: str,
     focus_keyword: str,
     meta_description: str,
     site_url: str,
     recent_posts: list[dict],
-    article_title: str = "",
 ) -> str:
     """Vérifie/renforce la présence du mot-clé principal dans l'intro, les H2 et le maillage interne."""
     content = (html_content or "").strip()
@@ -483,7 +373,7 @@ def ensure_seo_structure_and_keyword(
 
     if not ("<blockquote>" in content.lower() and "<em>" in content.lower()):
         if recent_posts:
-            chosen = pick_related_post(recent_posts, f"{article_title} {kw}") or recent_posts[0]
+            chosen = recent_posts[0]
             block = (
                 f'<blockquote><em>À lire aussi : <a href="{chosen["link"]}">{chosen["title"]}</a></em></blockquote>'
             )
@@ -560,28 +450,25 @@ def extract_json_object(raw_content: str) -> dict:
 
 
 def call_llm_json(prompt: str) -> str:
-    """Appelle les fournisseurs LLM dans l'ordre LLM_PROVIDER_ORDER (Groq puis OpenRouter par défaut), clés via BrainBot."""
+    """Appelle OpenRouter en priorité, puis Groq en secours si nécessaire (clés via BrainBot)."""
     openrouter_key = request_key_from_orchestrator("openrouter", OPENROUTER_API_KEY)
     groq_key = request_key_from_orchestrator("groq", GROQ_API_KEY)
 
-    available: dict[str, dict] = {}
+    providers = []
     if openrouter_key:
-        available["openrouter"] = {
+        providers.append({
             "name": "OpenRouter",
             "url": "https://openrouter.ai/api/v1/chat/completions",
             "api_key": openrouter_key,
-            "model": OPENROUTER_MODEL,
-        }
+            "model": "openrouter/free",
+        })
     if groq_key:
-        available["groq"] = {
+        providers.append({
             "name": "Groq",
             "url": "https://api.groq.com/openai/v1/chat/completions",
             "api_key": groq_key,
             "model": "llama-3.3-70b-versatile",
-        }
-
-    providers = [available[key] for key in LLM_PROVIDER_ORDER if key in available]
-    providers += [prov for key, prov in available.items() if key not in LLM_PROVIDER_ORDER]
+        })
 
     if not providers:
         raise RuntimeError("Aucune clé LLM disponible (BrainBot ni variables d'env).")
@@ -597,7 +484,7 @@ def call_llm_json(prompt: str) -> str:
                 "model": provider["model"],
                 "messages": [{"role": "user", "content": prompt}],
                 "response_format": {"type": "json_object"},
-                "temperature": LLM_TEMPERATURE,
+                "temperature": 0.45,
             }
             response = requests.post(
                 provider["url"],
@@ -618,22 +505,6 @@ def call_llm_json(prompt: str) -> str:
             print(f"    [Avertissement LLM {provider['name']}] Échec : {exc}")
 
     raise RuntimeError(f"Tous les fournisseurs LLM ont échoué : {last_error}")
-
-
-def shorten_title_with_llm(title: str, max_len: int = MAX_TITLE_LEN) -> str:
-    """Demande au modèle de raccourcir un titre trop long (évite une coupe brutale). Renvoie '' en cas d'échec."""
-    prompt = (
-        f"Raccourcis ce titre d'article à {max_len - 5} caractères maximum (espaces compris), "
-        "sans changer son sens, sans point final ni guillemets, en gardant le mot-clé principal et le lieu.\n"
-        f"Titre : {title}\n"
-        'Réponds UNIQUEMENT par un objet JSON strict : {"titre_seo": "..."}'
-    )
-    try:
-        data = extract_json_object(call_llm_json(prompt))
-        return str(data.get("titre_seo") or "").strip()
-    except Exception as exc:
-        print(f"    [Avertissement raccourcissement titre] {exc}")
-        return ""
 
 
 def resolve_candidate_url(raw_link: str) -> str:
@@ -691,24 +562,9 @@ def fetch_article_context(link: str, fallback_summary: str) -> str:
             return fallback_summary
 
         extracted = "\n".join(meaningful[:14])[:4000]
-        return f"{fallback_summary}\n\n{CONTEXT_MARKER}\n{extracted}".strip()
+        return f"{fallback_summary}\n\nExtrait du contexte source :\n{extracted}".strip()
     except Exception:
         return fallback_summary
-
-
-def has_enough_context(enriched_summary: str) -> bool:
-    """Vrai si la page source a pu être lue et fournit assez de matière pour rédiger sans inventer."""
-    if MIN_CONTEXT_CHARS <= 0:
-        return True
-    if CONTEXT_MARKER not in (enriched_summary or ""):
-        return False
-    extracted_part = enriched_summary.split(CONTEXT_MARKER, 1)[1].strip()
-    return len(extracted_part) >= MIN_CONTEXT_CHARS
-
-
-def keyword_in_text(keyword: str, normalized_text: str) -> bool:
-    """Teste un mot-clé en début de mot (évite 'train' dans 'entraineur', accepte les pluriels)."""
-    return re.search(rf"\b{re.escape(keyword)}", normalized_text) is not None
 
 
 def score_entry_importance(title: str, summary: str, is_world: bool = False) -> int:
@@ -718,11 +574,11 @@ def score_entry_importance(title: str, summary: str, is_world: bool = False) -> 
 
     high_kw = WORLD_HIGH_IMPORTANCE_KEYWORDS if is_world else LOCAL_HIGH_IMPORTANCE_KEYWORDS
     for kw, pts in high_kw.items():
-        if keyword_in_text(kw, norm):
+        if kw in norm:
             score += pts
 
     for kw, pts in LOW_IMPORTANCE_KEYWORDS.items():
-        if keyword_in_text(kw, norm):
+        if kw in norm:
             score += pts
 
     if len(summary) > 160:
@@ -983,24 +839,7 @@ def rewrite_article_seo(
     if not article.get("titre_seo") or not article.get("contenu_html"):
         raise ValueError("Champs obligatoires manquants ('titre_seo' ou 'contenu_html').")
 
-    # Contrôle anti-invention : tout nombre de l'article doit figurer dans la source
-    if MAX_UNSUPPORTED_NUMBERS >= 0:
-        unsupported_numbers = find_unsupported_numbers(str(article["contenu_html"]), f"{title}\n{summary}")
-        if len(unsupported_numbers) > MAX_UNSUPPORTED_NUMBERS:
-            raise ArticleRejected(
-                "chiffres_non_sources",
-                f"Chiffres absents de la source : {', '.join(unsupported_numbers[:8])}",
-            )
-
-    # Titre trop long : on demande au modèle de le raccourcir avant toute coupe brutale
-    raw_seo_title = clean_source_title(str(article["titre_seo"])).replace('"', "").replace("«", "").replace("»", "").strip()
-    if len(raw_seo_title) > MAX_TITLE_LEN:
-        print(f"    [Titre trop long ({len(raw_seo_title)} car.)] Demande de raccourcissement au modèle.")
-        shortened_title = shorten_title_with_llm(raw_seo_title)
-        if shortened_title:
-            raw_seo_title = shortened_title
-
-    seo_title = format_seo_title(raw_seo_title, MAX_TITLE_LEN)
+    seo_title = format_seo_title(str(article["titre_seo"]), MAX_TITLE_LEN)
     if not seo_title:
         seo_title = format_seo_title(title, MAX_TITLE_LEN)
 
@@ -1029,14 +868,10 @@ def rewrite_article_seo(
         meta_desc,
         site_url,
         recent_posts,
-        article_title=seo_title,
     )
     word_count = count_html_words(body_html)
     if word_count < MIN_ARTICLE_WORDS:
-        raise ArticleRejected(
-            "article_trop_court",
-            f"Article généré trop court ({word_count} mots < {MIN_ARTICLE_WORDS}).",
-        )
+        raise ValueError(f"Article généré trop court ({word_count} mots < {MIN_ARTICLE_WORDS}).")
 
     schema_script = build_news_article_schema(
         seo_title,
@@ -1081,7 +916,7 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
                 search_url,
                 params={
                     "query": kw,
-                    "per_page": 5,
+                    "per_page": 1,
                     "orientation": "landscape",
                     "client_id": unsplash_key,
                 },
@@ -1090,7 +925,7 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
             res.raise_for_status()
             results = res.json().get("results") or []
             if results:
-                photo = random.choice(results)
+                photo = results[0]
                 break
         except Exception as e:
             print(f"    [Avertissement Unsplash '{kw}'] {e}")
@@ -1177,16 +1012,6 @@ def is_already_published(clean_title: str, existing_titles: list[str]) -> bool:
     return False
 
 
-def is_similar_to_any(norm_title: str, other_norm_titles: list[str]) -> bool:
-    """Vrai si le titre ressemble fortement à l'un des autres (même sujet repris par un autre média)."""
-    if not norm_title:
-        return False
-    for other in other_norm_titles:
-        if other and SequenceMatcher(None, norm_title, other).ratio() >= TITLE_SIMILARITY_THRESHOLD:
-            return True
-    return False
-
-
 def collect_ranked_candidates(
     sources: list[str],
     existing_titles: list[str],
@@ -1195,8 +1020,6 @@ def collect_ranked_candidates(
 ) -> list[dict]:
     """Collecte les entrées RSS, filtre les doublons et les sujets faibles, et trie par importance."""
     seen_norm_titles = set(existing_titles)
-    accepted_norm_titles: list[str] = []
-    min_score = MIN_WORLD_SCORE if is_world else MIN_LOCAL_SCORE
     candidates = []
 
     for rss_url in sources:
@@ -1221,22 +1044,15 @@ def collect_ranked_candidates(
                 print(f"    [Ignoré - déjà publié] {clean_title}")
                 continue
 
-            if is_similar_to_any(norm_title, accepted_norm_titles) or is_similar_to_any(norm_title, existing_titles):
-                SKIP_STATS["doublons_similaires"] += 1
-                print(f"    [Ignoré - sujet déjà couvert (titre similaire)] {clean_title}")
-                continue
-
             summary_raw = entry.get("summary", entry.get("description", clean_title))
             clean_summary = BeautifulSoup(summary_raw, "html.parser").get_text().strip() or clean_title
             importance_score = score_entry_importance(clean_title, clean_summary, is_world=is_world)
 
-            if importance_score < min_score:
-                SKIP_STATS["score_trop_faible"] += 1
-                print(f"    [Ignoré - sujet faible (score {importance_score} < {min_score})] {clean_title}")
+            if importance_score < 0:
+                print(f"    [Ignoré - sujet faible (score {importance_score})] {clean_title}")
                 continue
 
             seen_norm_titles.add(norm_title)
-            accepted_norm_titles.append(norm_title)
             candidates.append({
                 "title": clean_title,
                 "summary": clean_summary,
@@ -1257,16 +1073,6 @@ def publish_candidate(
     clean_title = item["title"]
     enriched_summary = fetch_article_context(item["link"], item["summary"])
     label = "MONDE" if is_world else "LOCAL"
-
-    context_ok = has_enough_context(enriched_summary)
-    print(
-        f"    [Contexte source {label}] {'suffisant' if context_ok else 'insuffisant'} "
-        f"({len(enriched_summary)} car. au total)"
-    )
-    if not context_ok:
-        SKIP_STATS["contexte_insuffisant"] += 1
-        print(f"    [Ignoré - contexte source insuffisant] {clean_title}")
-        return None, False
 
     print(f"    [Rédaction {label} | Score {item['score']}] {clean_title}")
     try:
@@ -1289,9 +1095,8 @@ def publish_candidate(
 
         focus_keyword = article["focus_keyword"]
         media_alt = f"{focus_keyword} — {article['titre_seo']}"
-        photo_keyword = "pyrenees landscape" if cat_name == "Faits divers" else article["mot_cle_photo"]
         media_id, media_url = upload_unsplash_image(
-            photo_keyword,
+            article["mot_cle_photo"],
             media_alt,
             is_world=is_world,
         )
@@ -1356,9 +1161,6 @@ def publish_candidate(
             return final_title, indexed_ok
 
         print(f"    [ERREUR WP {res.status_code}] : {res.text[:300]}")
-    except ArticleRejected as e:
-        SKIP_STATS[e.reason] = SKIP_STATS.get(e.reason, 0) + 1
-        print(f"    [Ignoré - contrôle qualité {label} : {e.reason}] {clean_title} -> {e}")
     except Exception as e:
         print(f"    [ERREUR TRAITEMENT {label}] : {e}")
     return None, False
@@ -1393,12 +1195,7 @@ def run() -> None:
             is_world=True,
             limit_per_feed=10,
         )
-        world_attempts = 0
         for item in world_candidates:
-            if world_attempts >= MAX_ATTEMPTS_PER_SECTION:
-                print(f"    [Info Monde] Limite de {MAX_ATTEMPTS_PER_SECTION} candidats essayés atteinte.")
-                break
-            world_attempts += 1
             created_title, indexed_ok = publish_candidate(item, existing_titles, recent_posts, is_world=True)
             if created_title:
                 published_titles.append(f"[Monde] {created_title}")
@@ -1417,15 +1214,10 @@ def run() -> None:
     )
     local_created = 0
     max_local_per_run = 3 if force_local else 2
-    local_attempts = 0
 
     for item in local_candidates:
         if local_created >= max_local_per_run:
             break
-        if local_attempts >= MAX_ATTEMPTS_PER_SECTION:
-            print(f"    [Info Local] Limite de {MAX_ATTEMPTS_PER_SECTION} candidats essayés atteinte.")
-            break
-        local_attempts += 1
         created_title, indexed_ok = publish_candidate(item, existing_titles, recent_posts, is_world=False)
         if created_title:
             local_created += 1
@@ -1446,7 +1238,6 @@ def run() -> None:
                 "indexnow_indexed_count": indexnow_success_count,
                 "articles": published_titles,
                 "executed_commands": command_names,
-                "skipped": dict(SKIP_STATS),
             },
         )
     else:
@@ -1457,7 +1248,6 @@ def run() -> None:
                 "published_count": 0,
                 "indexnow_indexed_count": 0,
                 "executed_commands": command_names,
-                "skipped": dict(SKIP_STATS),
             },
         )
 
