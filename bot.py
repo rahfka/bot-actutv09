@@ -26,7 +26,7 @@ ORCHESTRATOR_SECRET = os.environ.get("ORCHESTRATOR_SECRET", "").strip()
 BOT_NAME = os.environ.get("BOT_NAME", "bot-actutv09").strip()
 
 WP_AUTH = (WP_USER, WP_APP_PASS)
-HEADERS_WP = {"User-Agent": "ActuTV09Bot/2.0"}
+HEADERS_WP = {"User-Agent": "ActuTV09Bot/2.1"}
 HEADERS_RSS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -35,8 +35,9 @@ HEADERS_RSS = {
 }
 
 MAX_TITLE_LEN = 60
+TARGET_TITLE_MAX = 58
 MAX_META_LEN = 155
-MIN_ARTICLE_WORDS = 360
+MIN_ARTICLE_WORDS = 420
 
 ALLOWED_CATEGORIES = [
     "Midi pyrénées",
@@ -293,8 +294,8 @@ def enforce_max_chars(text: str, max_len: int = MAX_TITLE_LEN) -> str:
     return result if len(result) <= max_len else cleaned[:max_len].strip()
 
 
-def format_seo_title(raw_text: str, max_len: int = MAX_TITLE_LEN) -> str:
-    """Nettoie un titre SEO naturel et applique la limite stricte de caractères."""
+def format_seo_title(raw_text: str, max_len: int = TARGET_TITLE_MAX) -> str:
+    """Nettoie un titre SEO naturel et applique une limite stricte (<= 58 car. par défaut)."""
     cleaned = clean_source_title(raw_text)
     cleaned = cleaned.replace('"', "").replace("«", "").replace("»", "").strip()
     formatted = enforce_max_chars(cleaned, max_len)
@@ -309,12 +310,12 @@ def format_meta_description(raw_text: str, fallback_title: str, max_len: int = M
     cleaned = re.sub(r"\s+", " ", cleaned).replace('"', "").strip()
     if len(cleaned) < 110:
         suffix = (
-            f" À suivre en Ariège et Midi-Pyrénées sur Actu TV 09."
+            " Suivez l'actualité de l'Ariège et du bassin pyrénéen sur Actu TV 09."
             if "ariege" not in normalize_text(cleaned) and "pyrenees" not in normalize_text(cleaned)
-            else f" Infos locales et analyses sur Actu TV 09."
+            else " Retrouvez tous les détails et enjeux locaux sur Actu TV 09."
         )
         cleaned = f"{cleaned}{suffix}".strip() if cleaned else (
-            f"Retrouvez l'essentiel sur {fallback_title} en Ariège et Midi-Pyrénées sur Actu TV 09."
+            f"Retrouvez l'essentiel sur {fallback_title} en Ariège et en Midi-Pyrénées sur Actu TV 09."
         )
     return enforce_max_chars(cleaned, max_len)
 
@@ -329,7 +330,7 @@ def sanitize_tags(raw_tags: list, is_world: bool = False) -> list[str]:
         if not isinstance(t, str):
             continue
         item = re.sub(r"\s+", " ", BeautifulSoup(t, "html.parser").get_text()).strip(" -–—.,;:")
-        if not item or len(item) < 2 or len(item) > 36:
+        if not item or len(item) < 2 or len(item) > 32:
             continue
         norm = normalize_text(item)
         if norm in seen:
@@ -487,7 +488,7 @@ def call_llm_json(prompt: str) -> str:
                 "model": provider["model"],
                 "messages": [{"role": "user", "content": prompt}],
                 "response_format": {"type": "json_object"},
-                "temperature": 0.4,
+                "temperature": 0.45,
             }
             response = requests.post(
                 provider["url"],
@@ -799,8 +800,7 @@ def rewrite_article_seo(
         editorial_role = (
             "Tu es journaliste international et rédacteur SEO senior pour la rubrique Monde du média Actu TV 09. "
             "Traite cette actualité étrangère majeure avec clarté, rigueur géopolitique et pédagogie pour un lectorat français, "
-            "avec des phrases fluides, naturelles et bien ponctuées (jamais de suite de mots-clés bruts), "
-            "sans inventer de lien artificiel avec l'Ariège."
+            "en rédigeant de vraies phrases complètes, fluides et bien ponctuées. N'invente aucun lien artificiel avec l'Ariège."
         )
         category_instruction = '"nom_categorie": "Monde"'
         keywords_example = '["Mot-clé principal", "Pays ou région concernée", "Actualité internationale", "Enjeu géopolitique"]'
@@ -808,7 +808,7 @@ def rewrite_article_seo(
         editorial_role = (
             "Tu es journaliste SEO senior et rédacteur d'actualité locale en Ariège (09) et dans le bassin Midi-Pyrénées pour Actu TV 09. "
             "Rédige des phrases naturelles, fluides et grammaticalement complètes (jamais de suite de mots-clés sans verbe), "
-            "explique clairement les faits, l'ancrage territorial précis en Ariège (communes, vallées, axes, institutions) "
+            "explique clairement les faits, le contexte territorial précis en Ariège (communes, vallées, axes, institutions) "
             "et les conséquences concrètes pour les habitants et acteurs locaux de l'Ariège et de Midi-Pyrénées."
         )
         category_instruction = '"nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"'
@@ -817,30 +817,30 @@ def rewrite_article_seo(
     prompt = f"""
     {editorial_role}
     À partir des informations suivantes :
-    Titre : {title}
+    Titre source : {title}
     Éléments d'information : {summary}
 
-    Rédige un article journalistique complet, original, clair, factuel et optimisé pour le référencement naturel (SEO et plugin SureRank).
+    Rédige un article journalistique original, clair, utile, factuel et optimisé pour le référencement naturel (SEO et plugin SureRank).
 
-    Règles strictes d'optimisation SEO :
-    - TITRE SEO <= 60 CARACTÈRES : "titre_seo" doit faire entre 45 et 60 caractères (espaces compris), formuler un vrai titre journalistique clair avec le mot-clé principal et le lieu/pays concerné, sans point final ni guillemets.
-    - SLUG SEO : "slug_url" court, clair et pertinent contenant le mot-clé principal (ex: "ariege-nouveau-projet-foix").
-    - MÉTA-DESCRIPTION : "meta_description" entre 140 et 155 caractères, résumant l'information clé et incluant le mot-clé principal ainsi qu'un repère géographique pertinent.
+    Règles éditoriales et SEO strictes :
+    - TITRE SEO <= 58 CARACTÈRES : "titre_seo" doit faire entre 42 et 58 caractères (espaces compris, strictement sous 60 caractères). Écris un vrai titre de presse lisible et naturel avec un verbe ou une formulation claire, le sujet et le lieu/pays concerné. INTERDICTION d'accoler des mots-clés bruts type "neige skieurs" ou "manifestation crise logement". Pas de point final, pas de guillemets.
+    - SLUG SEO : "slug_url" court (3 à 5 mots séparés par des tirets), clair, en minuscules sans accents, reflétant le titre SEO.
+    - MÉTA-DESCRIPTION : "meta_description" entre 135 et 155 caractères, rédigée en une ou deux phrases naturelles qui résument l'enjeu de l'article avec un repère géographique pertinent, sans suite de mots-clés collés.
     - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent (pas de mention de France 24, Le Monde, La Dépêche, AFP, Reuters, etc.).
-    - FIABILITÉ FACTUELLE : Appuie-toi strictement sur les faits fournis. N'invente aucune déclaration, chiffre, date ou statistique absents du contexte.
+    - FIABILITÉ FACTUELLE : Appuie-toi uniquement sur les faits présents dans le contexte fourni. N'invente aucune déclaration, chiffre, bilan, date ou statistique absents du texte source ; si un détail n'est pas précisé, explique le contexte général sans inventer de chiffres.
     - STRUCTURE HTML PROPRE :
-      1. Un chapô <p><strong>...</strong></p> intégrant le mot-clé principal dès les premiers mots et répondant à Qui, Quoi, Où, Quand, Pourquoi.
-      2. Une synthèse <h2>L'essentiel à retenir</h2> suivie d'une liste <ul> de 4 points clés précis.
-      3. Au moins trois sous-titres <h2> descriptifs et informatifs (incluant le mot-clé principal ou des variantes naturelles) suivis de paragraphes <p> clairs et aérés (sans attributs style inline).
-    - MOTS-CLÉS SEO : Fournis 4 à 5 expressions courtes et précises ("mots_cles_seo"), le premier étant le mot-clé principal exact (2 à 4 mots ciblés).
-    - LONGUEUR : Rédige un article développé et substantiel d'environ 600 à 800 mots utiles (minimum {MIN_ARTICLE_WORDS} mots).
+      1. Un chapô <p><strong>...</strong></p> intégrant le mot-clé principal dès les premiers mots et répondant clairement aux faits essentiels (Qui, Quoi, Où, Quand, Pourquoi).
+      2. Une synthèse <h2>L'essentiel à retenir</h2> suivie d'une liste <ul> de 3 à 4 points clés complets et informatifs.
+      3. Au moins trois sous-titres <h2> rédigés comme de vrais titres de section (jamais de simples mots-clés), suivis de paragraphes <p> aérés et complets (sans attributs style inline).
+    - MOTS-CLÉS SEO : Fournis 4 à 5 expressions courtes et naturelles ("mots_cles_seo"), le premier étant le mot-clé principal (2 à 4 mots ciblés).
+    - LONGUEUR : Rédige un article développé et substantiel d'environ 550 à 750 mots utiles (minimum {MIN_ARTICLE_WORDS} mots).
 
     {linking_instructions}
 
     - Réponds UNIQUEMENT sous forme d'un objet JSON strict valide contenant exactement ces clés :
-      "titre_seo": "Titre SEO de 45 à 60 caractères maximum",
+      "titre_seo": "Titre SEO naturel de 42 à 58 caractères maximum",
       "slug_url": "url-courte-optimisee",
-      "meta_description": "Méta-description de 140 à 155 caractères",
+      "meta_description": "Méta-description naturelle de 135 à 155 caractères",
       "mots_cles_seo": {keywords_example},
       "contenu_html": "Corps complet de l'article en HTML propre",
       "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
@@ -853,9 +853,9 @@ def rewrite_article_seo(
     if not article.get("titre_seo") or not article.get("contenu_html"):
         raise ValueError("Champs obligatoires manquants ('titre_seo' ou 'contenu_html').")
 
-    seo_title = format_seo_title(str(article["titre_seo"]), MAX_TITLE_LEN)
+    seo_title = format_seo_title(str(article["titre_seo"]), TARGET_TITLE_MAX)
     if not seo_title:
-        seo_title = format_seo_title(title, MAX_TITLE_LEN)
+        seo_title = format_seo_title(title, TARGET_TITLE_MAX)
 
     cat_name = "Monde" if is_world else str(article.get("nom_categorie") or "Midi pyrénées").strip()
     if cat_name not in ALLOWED_CATEGORIES:
@@ -864,9 +864,9 @@ def rewrite_article_seo(
     tags = sanitize_tags(article.get("mots_cles_seo"), is_world=is_world)
     focus_keyword = tags[0]
 
-    slug_source = str(article.get("slug_url") or focus_keyword or seo_title)
+    slug_source = str(article.get("slug_url") or seo_title or focus_keyword)
     slug_url = (
-        re.sub(r"[^a-z0-9-]+", "-", normalize_text(slug_source)).strip("-")[:65]
+        re.sub(r"[^a-z0-9-]+", "-", normalize_text(slug_source)).strip("-")[:55]
         or ("actu-monde" if is_world else "actu-ariege")
     )
 
@@ -1127,15 +1127,6 @@ def publish_candidate(
             "status": "publish",
             "categories": [cat_id],
             "tags": tag_ids,
-            "meta": {
-                "_surerank_title": final_title,
-                "_surerank_keyword": focus_keyword,
-                "_surerank_focus_keyword": focus_keyword,
-                "surerank_keyword": focus_keyword,
-                "focus_keyword": focus_keyword,
-                "_surerank_description": article["meta_description"],
-                "surerank_description": article["meta_description"],
-            },
         }
         if media_id is not None:
             post_data["featured_media"] = media_id
