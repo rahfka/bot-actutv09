@@ -4,10 +4,13 @@ import os
 import re
 import unicodedata
 from urllib.parse import parse_qs, unquote, urlparse
+from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
 import feedparser
 import requests
+
+PARIS_TZ = ZoneInfo("Europe/Paris")
 
 WP_URL = os.environ["WP_URL"].rstrip("/")
 WP_USER = os.environ["WP_USER"]
@@ -17,6 +20,7 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 UNSPLASH_ACCESS_KEY = os.environ.get("UNSPLASH_ACCESS_KEY", "").strip()
 INDEXNOW_KEY = os.environ.get("INDEXNOW_KEY", "").strip()
 INDEXNOW_KEY_LOCATION = os.environ.get("INDEXNOW_KEY_LOCATION", "").strip()
+FORCED_SLOT = os.environ.get("FORCED_SLOT", "auto").strip().lower()
 
 # Variables pour relier bot-actutv09 à l'orchestrateur brainbot
 BRAINBOT_URL = os.environ.get("BRAINBOT_URL", "").strip().rstrip("/")
@@ -26,7 +30,7 @@ ORCHESTRATOR_SECRET = os.environ.get("ORCHESTRATOR_SECRET", "").strip()
 BOT_NAME = os.environ.get("BOT_NAME", "bot-actutv09").strip()
 
 WP_AUTH = (WP_USER, WP_APP_PASS)
-HEADERS_WP = {"User-Agent": "ActuTV09Bot/2.1"}
+HEADERS_WP = {"User-Agent": "ActuTV09Bot/2.2"}
 HEADERS_RSS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -56,8 +60,14 @@ LOCAL_RSS_SOURCES = [
     "https://news.google.com/rss/search?q=Tarascon-sur-Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Mazeres+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Ax-les-Thermes+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
-    "https://news.google.com/rss/search?q=tourisme+ariege+pyrenees+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Midi+Pyrenees+Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=Occitanie+Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+]
+
+FAITS_DIVERS_RSS_SOURCES = [
+    "https://news.google.com/rss/search?q=(accident+OR+gendarmerie+OR+pompiers+OR+incendie+OR+justice+OR+tribunal)+Ariege+when:48h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=(accident+OR+secours+OR+intervention+OR+interpellation)+Ariege+when:48h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=(faits+divers+OR+gendarmerie+OR+justice)+Midi+Pyrenees+when:48h&hl=fr&gl=FR&ceid=FR:fr",
 ]
 
 WORLD_RSS_SOURCES = [
@@ -66,7 +76,36 @@ WORLD_RSS_SOURCES = [
     "https://www.francetvinfo.fr/monde.rss",
 ]
 
+FAITS_DIVERS_KEYWORDS = {
+    "accident": 4,
+    "collision": 4,
+    "sortie de route": 4,
+    "gendarmerie": 4,
+    "gendarmes": 4,
+    "pompiers": 4,
+    "secours": 3,
+    "incendie": 4,
+    "feu": 3,
+    "justice": 4,
+    "tribunal": 4,
+    "parquet": 4,
+    "procureur": 4,
+    "garde a vue": 4,
+    "interpellation": 4,
+    "enquete": 3,
+    "vol": 3,
+    "cambriolage": 3,
+    "agression": 4,
+    "blessé": 3,
+    "blesse": 3,
+    "victime": 3,
+    "secouru": 3,
+    "avalanche": 4,
+    "recherche": 3,
+}
+
 LOCAL_HIGH_IMPORTANCE_KEYWORDS = {
+    **FAITS_DIVERS_KEYWORDS,
     "budget": 3,
     "conseil departemental": 4,
     "conseil municipal": 3,
@@ -91,8 +130,6 @@ LOCAL_HIGH_IMPORTANCE_KEYWORDS = {
     "secheresse": 4,
     "inondation": 4,
     "alerte": 3,
-    "justice": 3,
-    "tribunal": 3,
     "election": 4,
     "maire": 3,
     "depute": 3,
@@ -104,8 +141,8 @@ LOCAL_HIGH_IMPORTANCE_KEYWORDS = {
     "hydroelectricite": 3,
     "station": 2,
     "ski": 2,
-    "midi pyrenees": 3,
-    "occitanie": 2,
+    "midi pyrenees": 4,
+    "occitanie": 3,
 }
 
 WORLD_HIGH_IMPORTANCE_KEYWORDS = {
@@ -155,6 +192,25 @@ LOW_IMPORTANCE_KEYWORDS = {
     "people": -5,
     "tapis rouge": -5,
 }
+
+
+def detect_active_slot(force_local: bool = False) -> str | None:
+    """Détermine le créneau actif ('11h' ou '16h') selon l'heure de Paris ou le forçage."""
+    if FORCED_SLOT in {"11h", "16h"}:
+        return FORCED_SLOT
+
+    now_paris = datetime.now(PARIS_TZ)
+    hour = now_paris.hour
+
+    if hour == 11:
+        return "11h"
+    if hour == 16:
+        return "16h"
+
+    if FORCED_SLOT == "auto" and force_local:
+        return "11h" if hour < 14 else "16h"
+
+    return None
 
 
 def _orchestrator_headers() -> dict[str, str]:
@@ -571,8 +627,29 @@ def fetch_article_context(link: str, fallback_summary: str) -> str:
         return fallback_summary
 
 
-def score_entry_importance(title: str, summary: str, is_world: bool = False) -> int:
-    """Attribue un score d'importance éditoriale pour prioriser les sujets majeurs."""
+def detect_preferred_category(title: str, summary: str, is_world: bool = False) -> str:
+    """Déduit la catégorie la plus adaptée à partir du contenu."""
+    if is_world:
+        return "Monde"
+    norm = normalize_text(f"{title} {summary}")
+    fd_hits = sum(1 for kw in FAITS_DIVERS_KEYWORDS if kw in norm)
+    if fd_hits >= 1:
+        return "Faits divers"
+    if "midi pyrenees" in norm or "occitanie" in norm:
+        return "Midi pyrénées"
+    if any(k in norm for k in ("societe", "education", "college", "lycee", "sante", "hopital", "logement")):
+        return "Société"
+    return "Midi pyrénées"
+
+
+def score_entry_importance(
+    title: str,
+    summary: str,
+    is_world: bool = False,
+    prefer_midi_pyrenees: bool = False,
+    prefer_faits_divers: bool = False,
+) -> int:
+    """Attribue un score d'importance éditoriale selon le créneau et le type de sujet."""
     norm = normalize_text(f"{title} {summary}")
     score = 0
 
@@ -580,6 +657,12 @@ def score_entry_importance(title: str, summary: str, is_world: bool = False) -> 
     for kw, pts in high_kw.items():
         if kw in norm:
             score += pts
+
+    if prefer_midi_pyrenees and ("midi pyrenees" in norm or "occitanie" in norm or "ariege" in norm):
+        score += 4
+
+    if prefer_faits_divers and any(kw in norm for kw in FAITS_DIVERS_KEYWORDS):
+        score += 5
 
     for kw, pts in LOW_IMPORTANCE_KEYWORDS.items():
         if kw in norm:
@@ -781,6 +864,7 @@ def rewrite_article_seo(
     site_url: str,
     recent_posts: list[dict],
     is_world: bool = False,
+    forced_category: str | None = None,
 ) -> dict:
     if recent_posts:
         posts_list_str = "\n".join(
@@ -804,15 +888,23 @@ def rewrite_article_seo(
         )
         category_instruction = '"nom_categorie": "Monde"'
         keywords_example = '["Mot-clé principal", "Pays ou région concernée", "Actualité internationale", "Enjeu géopolitique"]'
+    elif forced_category == "Faits divers":
+        editorial_role = (
+            "Tu es journaliste faits divers et rédacteur SEO senior pour Actu TV 09 (Ariège et Midi-Pyrénées). "
+            "Rédige un compte rendu factuel, sobre, précis et respectueux des personnes concernées, "
+            "avec des phrases naturelles et complètes, en précisant le lieu, le déroulement des faits et les suites connues."
+        )
+        category_instruction = '"nom_categorie": "Faits divers"'
+        keywords_example = '["Mot-clé principal", "Faits divers", "Ariège", "Commune ou lieu", "Intervention"]'
     else:
         editorial_role = (
             "Tu es journaliste SEO senior et rédacteur d'actualité locale en Ariège (09) et dans le bassin Midi-Pyrénées pour Actu TV 09. "
             "Rédige des phrases naturelles, fluides et grammaticalement complètes (jamais de suite de mots-clés sans verbe), "
-            "explique clairement les faits, le contexte territorial précis en Ariège (communes, vallées, axes, institutions) "
-            "et les conséquences concrètes pour les habitants et acteurs locaux de l'Ariège et de Midi-Pyrénées."
+            "explique clairement les faits, le contexte territorial précis en Ariège et en Midi-Pyrénées "
+            "et les conséquences concrètes pour les habitants et acteurs locaux."
         )
         category_instruction = '"nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"'
-        keywords_example = '["Mot-clé principal", "Ariège", "Midi-Pyrénées", "Commune ou lieu", "Sujet précis"]'
+        keywords_example = '["Mot-clé principal", "Midi-Pyrénées", "Ariège", "Commune ou lieu", "Sujet précis"]'
 
     prompt = f"""
     {editorial_role}
@@ -857,9 +949,14 @@ def rewrite_article_seo(
     if not seo_title:
         seo_title = format_seo_title(title, TARGET_TITLE_MAX)
 
-    cat_name = "Monde" if is_world else str(article.get("nom_categorie") or "Midi pyrénées").strip()
-    if cat_name not in ALLOWED_CATEGORIES:
-        cat_name = "Midi pyrénées"
+    if is_world:
+        cat_name = "Monde"
+    elif forced_category in ALLOWED_CATEGORIES:
+        cat_name = forced_category
+    else:
+        cat_name = str(article.get("nom_categorie") or "Midi pyrénées").strip()
+        if cat_name not in ALLOWED_CATEGORIES:
+            cat_name = "Midi pyrénées"
 
     tags = sanitize_tags(article.get("mots_cles_seo"), is_world=is_world)
     focus_keyword = tags[0]
@@ -1032,6 +1129,9 @@ def collect_ranked_candidates(
     existing_titles: list[str],
     is_world: bool = False,
     limit_per_feed: int = 6,
+    prefer_midi_pyrenees: bool = False,
+    prefer_faits_divers: bool = False,
+    forced_category: str | None = None,
 ) -> list[dict]:
     """Collecte les entrées RSS, filtre les doublons et les sujets faibles, et trie par importance."""
     seen_norm_titles = set(existing_titles)
@@ -1061,7 +1161,13 @@ def collect_ranked_candidates(
 
             summary_raw = entry.get("summary", entry.get("description", clean_title))
             clean_summary = BeautifulSoup(summary_raw, "html.parser").get_text().strip() or clean_title
-            importance_score = score_entry_importance(clean_title, clean_summary, is_world=is_world)
+            importance_score = score_entry_importance(
+                clean_title,
+                clean_summary,
+                is_world=is_world,
+                prefer_midi_pyrenees=prefer_midi_pyrenees,
+                prefer_faits_divers=prefer_faits_divers,
+            )
 
             if importance_score < 0:
                 print(f"    [Ignoré - sujet faible (score {importance_score})] {clean_title}")
@@ -1073,6 +1179,8 @@ def collect_ranked_candidates(
                 "summary": clean_summary,
                 "link": entry.get("link", ""),
                 "score": importance_score,
+                "is_world": is_world,
+                "forced_category": forced_category or detect_preferred_category(clean_title, clean_summary, is_world=is_world),
             })
 
     candidates.sort(key=lambda item: item["score"], reverse=True)
@@ -1083,11 +1191,12 @@ def publish_candidate(
     item: dict,
     existing_titles: list[str],
     recent_posts: list[dict],
-    is_world: bool = False,
-) -> tuple[str | None, bool]:
+) -> tuple[str | None, str | None, bool]:
     clean_title = item["title"]
+    is_world = bool(item.get("is_world"))
+    forced_category = item.get("forced_category")
     enriched_summary = fetch_article_context(item["link"], item["summary"])
-    label = "MONDE" if is_world else "LOCAL"
+    label = "MONDE" if is_world else (forced_category or "LOCAL").upper()
 
     print(f"    [Rédaction {label} | Score {item['score']}] {clean_title}")
     try:
@@ -1097,6 +1206,7 @@ def publish_candidate(
             WP_URL,
             recent_posts,
             is_world=is_world,
+            forced_category=forced_category,
         )
         cat_name = "Monde" if is_world else article["nom_categorie"]
         cat_id = get_or_create_category(cat_name)
@@ -1174,12 +1284,24 @@ def publish_candidate(
                 f"Article publié dans '{cat_name}' : {final_title} -> {post_url}"
             )
             indexed_ok = notify_indexnow(post_url)
-            return final_title, indexed_ok
+            return final_title, cat_name, indexed_ok
 
         print(f"    [ERREUR WP {res.status_code}] : {res.text[:300]}")
     except Exception as e:
         print(f"    [ERREUR TRAITEMENT {label}] : {e}")
-    return None, False
+    return None, None, False
+
+
+def publish_first_valid(
+    candidates: list[dict],
+    existing_titles: list[str],
+    recent_posts: list[dict],
+) -> tuple[str | None, str | None, bool]:
+    for item in candidates:
+        title, cat_name, indexed_ok = publish_candidate(item, existing_titles, recent_posts)
+        if title:
+            return title, cat_name, indexed_ok
+    return None, None, False
 
 
 def run() -> None:
@@ -1197,70 +1319,114 @@ def run() -> None:
         )
         return
 
+    slot = detect_active_slot(force_local=force_local)
+    now_paris = datetime.now(PARIS_TZ).strftime("%Y-%m-%d %H:%M")
+    if not slot:
+        print(f"    [Horaire] Heure Paris actuelle ({now_paris}) hors créneaux 11h / 16h, rien à publier.")
+        report_to_orchestrator(
+            "ok",
+            f"Hors créneau planifié (11h / 16h Paris) à {now_paris}.",
+            {"published_count": 0, "executed_commands": command_names},
+        )
+        return
+
+    print(f"    [Créneau actif] {slot} (Paris : {now_paris})")
     existing_titles = get_already_published_titles()
     recent_posts = get_recent_posts_for_internal_linking()
-    published_titles: list[str] = []
+    published_items: list[str] = []
     indexnow_success_count = 0
 
-    # 1. Publication quotidienne d'un article majeur dans la catégorie "Monde"
-    world_cat_id = get_or_create_category("Monde")
-    if not has_published_world_today(world_cat_id):
+    if slot == "11h":
+        # 1. Article catégorie "Monde" à 11h
+        world_cat_id = get_or_create_category("Monde")
+        if not has_published_world_today(world_cat_id):
+            world_candidates = collect_ranked_candidates(
+                WORLD_RSS_SOURCES,
+                existing_titles,
+                is_world=True,
+                limit_per_feed=10,
+                forced_category="Monde",
+            )
+            title, cat, ok = publish_first_valid(world_candidates, existing_titles, recent_posts)
+            if title:
+                published_items.append(f"[{cat}] {title}")
+                if ok:
+                    indexnow_success_count += 1
+        else:
+            print("    [Info Monde] Un article Monde a déjà été publié au cours des dernières 24h.")
+
+        # 2. Article "Midi pyrénées" à 11h
+        midi_candidates = collect_ranked_candidates(
+            LOCAL_RSS_SOURCES,
+            existing_titles,
+            is_world=False,
+            limit_per_feed=6,
+            prefer_midi_pyrenees=True,
+            forced_category="Midi pyrénées",
+        )
+        title, cat, ok = publish_first_valid(midi_candidates, existing_titles, recent_posts)
+        if title:
+            published_items.append(f"[{cat}] {title}")
+            if ok:
+                indexnow_success_count += 1
+
+    elif slot == "16h":
+        # 1 article au choix parmi Faits divers (prioritaires si présents), Local ou Monde
+        fd_candidates = collect_ranked_candidates(
+            FAITS_DIVERS_RSS_SOURCES,
+            existing_titles,
+            is_world=False,
+            limit_per_feed=6,
+            prefer_faits_divers=True,
+            forced_category="Faits divers",
+        )
+        local_candidates = collect_ranked_candidates(
+            LOCAL_RSS_SOURCES,
+            existing_titles,
+            is_world=False,
+            limit_per_feed=6,
+            prefer_faits_divers=True,
+        )
         world_candidates = collect_ranked_candidates(
             WORLD_RSS_SOURCES,
             existing_titles,
             is_world=True,
-            limit_per_feed=10,
+            limit_per_feed=6,
+            forced_category="Monde",
         )
-        for item in world_candidates:
-            created_title, indexed_ok = publish_candidate(item, existing_titles, recent_posts, is_world=True)
-            if created_title:
-                published_titles.append(f"[Monde] {created_title}")
-                if indexed_ok:
-                    indexnow_success_count += 1
-                break
-    else:
-        print("    [Info Monde] Un article Monde a déjà été publié au cours des dernières 24h.")
-
-    # 2. Publication des articles locaux (Ariège & Midi-Pyrénées)
-    local_candidates = collect_ranked_candidates(
-        LOCAL_RSS_SOURCES,
-        existing_titles,
-        is_world=False,
-        limit_per_feed=6,
-    )
-    local_created = 0
-    max_local_per_run = 3 if force_local else 2
-
-    for item in local_candidates:
-        if local_created >= max_local_per_run:
-            break
-        created_title, indexed_ok = publish_candidate(item, existing_titles, recent_posts, is_world=False)
-        if created_title:
-            local_created += 1
-            published_titles.append(f"[Local] {created_title}")
-            if indexed_ok:
+        combined_choice = sorted(
+            fd_candidates + local_candidates + world_candidates,
+            key=lambda x: x["score"],
+            reverse=True,
+        )
+        title, cat, ok = publish_first_valid(combined_choice, existing_titles, recent_posts)
+        if title:
+            published_items.append(f"[{cat}] {title}")
+            if ok:
                 indexnow_success_count += 1
 
-    if published_titles:
+    if published_items:
         summary_msg = (
-            f"{len(published_titles)} article(s) publié(s) (IndexNow OK: {indexnow_success_count}/{len(published_titles)}) : "
-            + " | ".join(published_titles)
+            f"[{slot}] {len(published_items)} article(s) publié(s) (IndexNow OK: {indexnow_success_count}/{len(published_items)}) : "
+            + " | ".join(published_items)
         )
         report_to_orchestrator(
             "ok",
             summary_msg,
             {
-                "published_count": len(published_titles),
+                "slot": slot,
+                "published_count": len(published_items),
                 "indexnow_indexed_count": indexnow_success_count,
-                "articles": published_titles,
+                "articles": published_items,
                 "executed_commands": command_names,
             },
         )
     else:
         report_to_orchestrator(
             "ok",
-            "Exécution terminée sans nouvel article publié.",
+            f"[{slot}] Exécution terminée sans nouvel article publié.",
             {
+                "slot": slot,
                 "published_count": 0,
                 "indexnow_indexed_count": 0,
                 "executed_commands": command_names,
