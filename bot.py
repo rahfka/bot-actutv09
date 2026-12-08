@@ -30,7 +30,7 @@ ORCHESTRATOR_SECRET = os.environ.get("ORCHESTRATOR_SECRET", "").strip()
 BOT_NAME = os.environ.get("BOT_NAME", "bot-actutv09").strip()
 
 WP_AUTH = (WP_USER, WP_APP_PASS)
-HEADERS_WP = {"User-Agent": "ActuTV09Bot/2.2"}
+HEADERS_WP = {"User-Agent": "ActuTV09Bot/2.3"}
 HEADERS_RSS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -329,9 +329,8 @@ def normalize_text(text: str) -> str:
 def clean_source_title(raw_title: str) -> str:
     """Supprime le nom du média source après le dernier séparateur."""
     title = BeautifulSoup(raw_title or "", "html.parser").get_text().strip()
-    for separator in [" - ", " | ", " – ", " — "]:
-        if separator in title:
-            title = title.rsplit(separator, 1)[0]
+    title = re.sub(r"\s+", " ", title)
+    title = re.sub(r"\s+[-|–—]\s+[^-|–—]{2,45}$", "", title)
     return title.strip()
 
 
@@ -510,7 +509,7 @@ def extract_json_object(raw_content: str) -> dict:
 
 
 def call_llm_json(prompt: str) -> str:
-    """Appelle OpenRouter en priorité, puis Groq en secours si nécessaire (clés via BrainBot)."""
+    """Appelle OpenRouter en priorité, puis Groq en secours rapide (clés via BrainBot)."""
     openrouter_key = request_key_from_orchestrator("openrouter", OPENROUTER_API_KEY)
     groq_key = request_key_from_orchestrator("groq", GROQ_API_KEY)
 
@@ -523,12 +522,13 @@ def call_llm_json(prompt: str) -> str:
             "model": "openrouter/free",
         })
     if groq_key:
-        providers.append({
-            "name": "Groq",
-            "url": "https://api.groq.com/openai/v1/chat/completions",
-            "api_key": groq_key,
-            "model": "llama-3.3-70b-versatile",
-        })
+        for groq_model in ("llama-3.1-8b-instant", "openai/gpt-oss-120b", "llama-3.3-70b-versatile"):
+            providers.append({
+                "name": f"Groq ({groq_model})",
+                "url": "https://api.groq.com/openai/v1/chat/completions",
+                "api_key": groq_key,
+                "model": groq_model,
+            })
 
     if not providers:
         raise RuntimeError("Aucune clé LLM disponible (BrainBot ni variables d'env).")
@@ -550,7 +550,7 @@ def call_llm_json(prompt: str) -> str:
                 provider["url"],
                 headers=headers,
                 json=payload,
-                timeout=75,
+                timeout=35,
             )
             response.raise_for_status()
             data = response.json()
@@ -560,6 +560,7 @@ def call_llm_json(prompt: str) -> str:
             content = choices[0].get("message", {}).get("content", "")
             if content:
                 return content
+            raise ValueError(f"Réponse {provider['name']} vide.")
         except Exception as exc:
             last_error = exc
             print(f"    [Avertissement LLM {provider['name']}] Échec : {exc}")
@@ -602,7 +603,7 @@ def fetch_article_context(link: str, fallback_summary: str) -> str:
         return fallback_summary
 
     try:
-        resp = requests.get(target_url, headers=HEADERS_RSS, timeout=12, allow_redirects=True)
+        resp = requests.get(target_url, headers=HEADERS_RSS, timeout=10, allow_redirects=True)
         resp.raise_for_status()
 
         if "news.google.com" in resp.url:
@@ -610,7 +611,7 @@ def fetch_article_context(link: str, fallback_summary: str) -> str:
             for a_tag in soup_gn.find_all("a", href=True):
                 href = a_tag["href"]
                 if href.startswith("http") and "google." not in href:
-                    resp = requests.get(href, headers=HEADERS_RSS, timeout=12, allow_redirects=True)
+                    resp = requests.get(href, headers=HEADERS_RSS, timeout=10, allow_redirects=True)
                     resp.raise_for_status()
                     break
 
@@ -816,19 +817,17 @@ def get_or_create_tag(tag_name: str) -> int | None:
 
 
 def notify_indexnow(post_url: str) -> bool:
-    """Notifie l'API IndexNow dès la publication d'un nouvel article."""
+    """Notifie l'API IndexNow dès la publication d'un nouvel article (si clé fournie)."""
     indexnow_key = request_key_from_orchestrator("indexnow", INDEXNOW_KEY)
     if not indexnow_key:
-        print("    [IndexNow ignoré] INDEXNOW_KEY absent (ni env ni BrainBot).")
+        print("    [IndexNow] Géré côté plugin WordPress (aucune clé directe dans le bot).")
         return False
     if not post_url:
-        print("    [IndexNow ignoré] post_url vide.")
         return False
 
     parsed = urlparse(post_url)
     host = parsed.netloc
     if not host:
-        print(f"    [IndexNow ignoré] Hôte invalide dans post_url : {post_url}")
         return False
 
     key_location = (INDEXNOW_KEY_LOCATION or "").strip() or f"{parsed.scheme or 'https'}://{host}/{indexnow_key}.txt"
@@ -847,11 +846,9 @@ def notify_indexnow(post_url: str) -> bool:
             timeout=15,
         )
         if res.status_code in (200, 202):
-            print(f"    [IndexNow OK ({res.status_code})] URL soumise : {post_url} (keyLocation={key_location})")
+            print(f"    [IndexNow OK ({res.status_code})] URL soumise : {post_url}")
             return True
-        print(
-            f"    [Avertissement IndexNow {res.status_code}] keyLocation={key_location} -> {res.text[:250]}"
-        )
+        print(f"    [Avertissement IndexNow {res.status_code}] {res.text[:200]}")
         return False
     except Exception as e:
         print(f"    [Erreur IndexNow] {e}")
