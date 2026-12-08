@@ -2,8 +2,14 @@ name: Bot Actu TV 09
 
 on:
   schedule:
-    - cron: "0 */2 * * *"
+    # Couvre 11h00 et 16h00 en heure de Paris (hiver UTC+1 et été UTC+2)
+    - cron: "0 9,10,14,15 * * *"
   workflow_dispatch:
+    inputs:
+      slot:
+        description: "Créneau à forcer (auto, 11h, 16h)"
+        required: false
+        default: "auto"
 
 jobs:
   run-bot:
@@ -33,4 +39,5 @@ jobs:
           BRAINBOT_URL: ${{ secrets.BRAINBOT_URL }}
           BRAINBOT_BOT_KEY: actu
           ORCHESTRATOR_SECRET: ${{ secrets.ORCHESTRATOR_SECRET }}
+          FORCED_SLOT: ${{ github.event.inputs.slot }}
         run: python bot.py
