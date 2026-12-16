@@ -265,6 +265,15 @@ def daily_quota_remaining(monde_today: int, local_today: int) -> dict:
     }
 
 
+def quotas_snapshot(monde_today: int, local_today: int, faits_divers_today: int = 0) -> dict:
+    """État des quotas du jour pour l'affichage brainbot."""
+    return {
+        "monde": {"done": int(monde_today), "target": MONDE_DAILY_TARGET},
+        "local": {"done": int(local_today), "target": LOCAL_DAILY_TARGET},
+        "faits_divers": int(faits_divers_today),
+    }
+
+
 def build_surerank_meta(seo_title: str, meta_description: str) -> dict:
     """Champs SEO SureRank d'un article (meta unique _surerank_meta).
 
@@ -1573,6 +1582,7 @@ def run() -> None:
     fd_published = publish_up_to(fd_candidates, FD_MAX_PER_RUN, existing_titles, recent_posts)
     _record(fd_published)
     local_today += len(fd_published)
+    faits_divers_today = len(fd_published)
 
     # 2. Remplir le quota local du jour (Ariège en priorité via les sources
     #    locales, puis Midi-Pyrénées).
@@ -1627,6 +1637,7 @@ def run() -> None:
                 "indexnow_indexed_count": indexnow_success_count,
                 "indexnow_statuses": indexnow_statuses,
                 "articles": published_items,
+                "quotas": quotas_snapshot(monde_today, local_today, faits_divers_today),
                 "executed_commands": command_names,
             },
         )
@@ -1638,6 +1649,7 @@ def run() -> None:
                 "slot": slot,
                 "published_count": 0,
                 "indexnow_indexed_count": 0,
+                "quotas": quotas_snapshot(monde_today, local_today, faits_divers_today),
                 "executed_commands": command_names,
             },
         )
