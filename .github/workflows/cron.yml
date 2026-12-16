@@ -3,7 +3,7 @@ name: Bot Actu TV 09
 on:
   schedule:
     # Couvre 11h00 et 16h00 en heure de Paris (hiver UTC+1 et été UTC+2)
-    - cron: "0 9,10,14,15 * * *"
+    - cron: "0 6,8,10,12,14,16,18,20 * * *"
   workflow_dispatch:
     inputs:
       slot:
