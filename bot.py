@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -42,6 +42,15 @@ MAX_TITLE_LEN = 60
 TARGET_TITLE_MAX = 58
 MAX_META_LEN = 155
 MIN_ARTICLE_WORDS = 420
+
+# Objectifs éditoriaux quotidiens (jour de Paris) :
+# - 1 article Monde par jour ;
+# - 3 articles locaux (Ariège en priorité, puis Midi-Pyrénées) par jour ;
+# - les faits divers sont toujours publiés, même au-delà du quota local
+#   (plafond de sécurité par run pour éviter un déluge d'un coup).
+MONDE_DAILY_TARGET = 1
+LOCAL_DAILY_TARGET = 3
+FD_MAX_PER_RUN = 3
 
 ALLOWED_CATEGORIES = [
     "Midi pyrénées",
@@ -194,22 +203,170 @@ LOW_IMPORTANCE_KEYWORDS = {
 }
 
 
-def detect_active_slot(force_local: bool = False) -> str | None:
+# Fenêtres de rattrapage (heure de Paris, [début, fin[) : GitHub Actions décale
+# ses tâches planifiées, parfois de plusieurs heures. Le bot publie donc ce qui
+# manque pour la journée dès qu'un run tombe dans la fenêtre, et les quotas
+# journaliers (voir daily_quota_remaining) empêchent tout doublon.
+SLOT_WINDOWS = {"11h": (7, 14), "16h": (14, 22)}
+
+
+def slot_for_paris_hour(hour: int) -> str | None:
+    """Créneau correspondant à une heure de Paris, ou None la nuit."""
+    for slot, (start, end) in SLOT_WINDOWS.items():
+        if start <= hour < end:
+            return slot
+    return None
+
+
+def detect_active_slot(force_local: bool = False, now: datetime | None = None) -> str | None:
     """Détermine le créneau actif ('11h' ou '16h') selon l'heure de Paris ou le forçage."""
     if FORCED_SLOT in {"11h", "16h"}:
         return FORCED_SLOT
 
-    now_paris = datetime.now(PARIS_TZ)
-    hour = now_paris.hour
-
-    if hour == 11:
-        return "11h"
-    if hour == 16:
-        return "16h"
+    now_paris = now or datetime.now(PARIS_TZ)
+    slot = slot_for_paris_hour(now_paris.hour)
+    if slot:
+        return slot
 
     if FORCED_SLOT == "auto" and force_local:
-        return "11h" if hour < 14 else "16h"
+        return "11h" if now_paris.hour < 14 else "16h"
 
+    return None
+
+
+def paris_day_bounds_utc(now: datetime | None = None) -> tuple[str, str]:
+    """Début du jour de Paris et début d'après-midi (14h Paris), en ISO UTC.
+
+    Sert aux quotas journaliers : l'API WordPress filtre sur des dates UTC,
+    mais la « journée » éditoriale est celle de Paris.
+    """
+    now_paris = now or datetime.now(PARIS_TZ)
+    day_start = now_paris.replace(hour=0, minute=0, second=0, microsecond=0)
+    afternoon_start = now_paris.replace(hour=14, minute=0, second=0, microsecond=0)
+    return (
+        day_start.astimezone(timezone.utc).isoformat(),
+        afternoon_start.astimezone(timezone.utc).isoformat(),
+    )
+
+
+def daily_quota_remaining(monde_today: int, local_today: int) -> dict:
+    """Ce qu'il reste à publier aujourd'hui (jour de Paris).
+
+    - Monde : 1 article par jour.
+    - Local (Ariège / Midi-Pyrénées / Société / Faits divers) : 3 articles
+      par jour.
+    - Faits divers : toujours publiables, même quota local atteint — un fait
+      divers important ne doit pas attendre le lendemain.
+    """
+    return {
+        "monde": monde_today < MONDE_DAILY_TARGET,
+        "local_restant": max(0, LOCAL_DAILY_TARGET - local_today),
+        "faits_divers": True,
+    }
+
+
+def build_surerank_meta(seo_title: str, meta_description: str) -> dict:
+    """Champs SEO SureRank d'un article (meta unique _surerank_meta).
+
+    SureRank range le titre et la description SEO de chaque article dans un
+    tableau _surerank_meta (clés page_title / page_description). Sans ces
+    champs, SureRank retombe sur son modèle global, qui colle le nom du
+    site à la description. On écrit donc les valeurs déjà formatées par le
+    bot (titre ≤ 60 caractères, description ≤ 155, mot-clé cible présent).
+    """
+    description = (meta_description or "").strip()
+    if len(description) > MAX_META_LEN:
+        description = enforce_max_chars(description, MAX_META_LEN)
+    return {
+        "page_title": enforce_max_chars(seo_title, MAX_TITLE_LEN),
+        # La description garde sa ponctuation finale (enforce_max_chars la
+        # retirerait) tant qu'elle tient dans la limite.
+        "page_description": description,
+    }
+
+
+def write_surerank_meta(post_id: int, seo_title: str, meta_description: str) -> bool:
+    """Écrit les champs SureRank de l'article via l'API REST, en fusionnant.
+
+    Lit l'éventuel _surerank_meta existant pour ne pas écraser d'autres
+    réglages SureRank, puis écrit page_title / page_description. Renvoie
+    True si l'écriture a été acceptée ; False (sans bloquer la publication)
+    si la meta n'est pas exposée via REST sur ce site.
+    """
+    try:
+        current: dict = {}
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/posts/{post_id}",
+            params={"context": "edit", "_fields": "meta"},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=15,
+        )
+        if res.status_code == 200:
+            existing = res.json().get("meta", {}).get("_surerank_meta")
+            if isinstance(existing, dict):
+                current = existing
+        merged = {**current, **build_surerank_meta(seo_title, meta_description)}
+        res = requests.post(
+            f"{WP_URL}/wp-json/wp/v2/posts/{post_id}",
+            json={"meta": {"_surerank_meta": merged}},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=15,
+        )
+        if res.status_code == 200:
+            written = res.json().get("meta", {}).get("_surerank_meta", {})
+            ok = isinstance(written, dict) and written.get("page_title") == merged["page_title"]
+            print(f"    [SureRank] Meta SEO {'écrite' if ok else 'non confirmée'} pour l'article {post_id}.")
+            return ok
+        print(f"    [SureRank] Écriture meta refusée ({res.status_code}) pour l'article {post_id}.")
+    except Exception as e:
+        print(f"    [SureRank] Erreur écriture meta article {post_id} : {e}")
+    return False
+
+
+def check_wp_api_health() -> tuple[bool, str]:
+    """Vérifie que l'API REST WordPress répond (200 sur /wp-json/).
+
+    Sans elle, le bot ne peut ni vérifier les doublons ni publier : mieux vaut
+    le signaler franchement à brainbot que terminer en « succès » silencieux.
+    """
+    try:
+        res = requests.get(f"{WP_URL}/wp-json/", headers=HEADERS_WP, timeout=15)
+        if res.status_code == 200:
+            return True, "ok"
+        return False, f"http_{res.status_code}"
+    except Exception as e:
+        return False, f"erreur_reseau: {e}"
+
+
+def count_posts_since(since_iso: str, category_id: int | None = None) -> int | None:
+    """Nombre d'articles publiés depuis since_iso, ou None si l'API ne répond pas.
+
+    None = quota inconnu : l'appelant ne doit pas publier (fail-closed),
+    sinon un run répété pourrait créer des doublons.
+    """
+    params: dict[str, object] = {
+        "after": since_iso,
+        "per_page": 100,
+        "status": "publish",
+        "_fields": "id",
+    }
+    if category_id is not None:
+        params["categories"] = category_id
+    try:
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/posts",
+            params=params,
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=15,
+        )
+        if res.status_code == 200 and isinstance(res.json(), list):
+            return len(res.json())
+        print(f"    [Avertissement quota] Statut {res.status_code}")
+    except Exception as e:
+        print(f"    [Avertissement quota] {e}")
     return None
 
 
@@ -762,29 +919,6 @@ def get_or_create_category(category_name: str) -> int:
     return 1
 
 
-def has_published_world_today(world_cat_id: int) -> bool:
-    """Vérifie si un article a déjà été publié dans la catégorie Monde depuis 24h."""
-    since_iso = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-    try:
-        res = requests.get(
-            f"{WP_URL}/wp-json/wp/v2/posts",
-            params={
-                "categories": world_cat_id,
-                "after": since_iso,
-                "per_page": 1,
-                "status": "publish",
-            },
-            auth=WP_AUTH,
-            headers=HEADERS_WP,
-            timeout=15,
-        )
-        if res.status_code == 200:
-            return len(res.json()) > 0
-    except Exception as e:
-        print(f"    [Avertissement vérification quota Monde] {e}")
-    return False
-
-
 def get_or_create_tag(tag_name: str) -> int | None:
     cleaned_tag = tag_name.strip()
     if not cleaned_tag:
@@ -816,21 +950,43 @@ def get_or_create_tag(tag_name: str) -> int | None:
     return None
 
 
-def notify_indexnow(post_url: str) -> bool:
-    """Notifie l'API IndexNow dès la publication d'un nouvel article (si clé fournie)."""
-    indexnow_key = request_key_from_orchestrator("indexnow", INDEXNOW_KEY)
-    if not indexnow_key:
-        print("    [IndexNow] Géré côté plugin WordPress (aucune clé directe dans le bot).")
-        return False
+def notify_indexnow(post_url: str) -> tuple[bool, str]:
+    """Notifie l'API IndexNow et renvoie (succès, raison).
+
+    La clé vient d'abord de l'environnement (secret GitHub INDEXNOW_KEY), sinon
+    de brainbot. Le fichier de clé est vérifié avant l'envoi : sans lui,
+    IndexNow rejette la soumission. Chaque échec a une raison explicite qui
+    remonte dans le rapport brainbot — jamais de « géré côté plugin » rassurant
+    sans preuve (le plugin WordPress peut aussi soumettre, mais le bot ne peut
+    pas le vérifier, donc il ne l'affirme pas).
+    """
     if not post_url:
-        return False
+        return False, "url_absente"
+
+    indexnow_key = INDEXNOW_KEY or request_key_from_orchestrator("indexnow", "")
+    if not indexnow_key:
+        print("    [IndexNow] Aucune clé (ni INDEXNOW_KEY ni brainbot) : soumission non tentée.")
+        return False, "cle_absente"
 
     parsed = urlparse(post_url)
     host = parsed.netloc
     if not host:
-        return False
+        return False, "url_invalide"
 
     key_location = (INDEXNOW_KEY_LOCATION or "").strip() or f"{parsed.scheme or 'https'}://{host}/{indexnow_key}.txt"
+
+    try:
+        key_res = requests.get(key_location, headers=HEADERS_WP, timeout=15)
+        if key_res.status_code != 200 or indexnow_key not in key_res.text:
+            print(
+                f"    [IndexNow] Fichier de clé introuvable ou incohérent : {key_location} "
+                f"(HTTP {key_res.status_code})"
+            )
+            return False, "fichier_cle_introuvable"
+    except Exception as e:
+        print(f"    [IndexNow] Vérification du fichier de clé impossible : {e}")
+        return False, "fichier_cle_introuvable"
+
     payload = {
         "host": host,
         "key": indexnow_key,
@@ -847,12 +1003,12 @@ def notify_indexnow(post_url: str) -> bool:
         )
         if res.status_code in (200, 202):
             print(f"    [IndexNow OK ({res.status_code})] URL soumise : {post_url}")
-            return True
+            return True, "ok"
         print(f"    [Avertissement IndexNow {res.status_code}] {res.text[:200]}")
-        return False
+        return False, f"http_{res.status_code}"
     except Exception as e:
         print(f"    [Erreur IndexNow] {e}")
-        return False
+        return False, "erreur_reseau"
 
 
 def rewrite_article_seo(
@@ -1188,7 +1344,7 @@ def publish_candidate(
     item: dict,
     existing_titles: list[str],
     recent_posts: list[dict],
-) -> tuple[str | None, str | None, bool]:
+) -> tuple[str | None, str | None, bool, str]:
     clean_title = item["title"]
     is_world = bool(item.get("is_world"))
     forced_category = item.get("forced_category")
@@ -1234,6 +1390,9 @@ def publish_candidate(
             "status": "publish",
             "categories": [cat_id],
             "tags": tag_ids,
+            # Champs SEO SureRank dès la création (ignorés sans risque si la
+            # meta n'est pas exposée via REST ; write_surerank_meta confirme).
+            "meta": {"_surerank_meta": build_surerank_meta(final_title, article["meta_description"])},
         }
         if media_id is not None:
             post_data["featured_media"] = media_id
@@ -1280,25 +1439,53 @@ def publish_candidate(
                 f"    [SUCCÈS {label} ({len(final_title)} car. | Mot-clé: '{focus_keyword}')] "
                 f"Article publié dans '{cat_name}' : {final_title} -> {post_url}"
             )
-            indexed_ok = notify_indexnow(post_url)
-            return final_title, cat_name, indexed_ok
+            if post_id:
+                write_surerank_meta(post_id, final_title, article["meta_description"])
+            indexed_ok, indexnow_status = notify_indexnow(post_url)
+            return final_title, cat_name, indexed_ok, indexnow_status
 
         print(f"    [ERREUR WP {res.status_code}] : {res.text[:300]}")
     except Exception as e:
         print(f"    [ERREUR TRAITEMENT {label}] : {e}")
-    return None, None, False
+    return None, None, False, "non_tente"
 
 
 def publish_first_valid(
     candidates: list[dict],
     existing_titles: list[str],
     recent_posts: list[dict],
-) -> tuple[str | None, str | None, bool]:
+) -> tuple[str | None, str | None, bool, str]:
     for item in candidates:
-        title, cat_name, indexed_ok = publish_candidate(item, existing_titles, recent_posts)
+        title, cat_name, indexed_ok, indexnow_status = publish_candidate(item, existing_titles, recent_posts)
         if title:
-            return title, cat_name, indexed_ok
-    return None, None, False
+            return title, cat_name, indexed_ok, indexnow_status
+    return None, None, False, "non_tente"
+
+
+def publish_up_to(
+    candidates: list[dict],
+    max_count: int,
+    existing_titles: list[str],
+    recent_posts: list[dict],
+) -> list[tuple[str, str, bool, str]]:
+    """Publie jusqu'à max_count articles distincts parmi les candidats.
+
+    Les candidats déjà publiés (titre connu) sont écartés par
+    collect_ranked_candidates et par existing_titles, mis à jour à chaque
+    publication : aucun doublon dans le même run.
+    """
+    published: list[tuple[str, str, bool, str]] = []
+    for item in candidates:
+        if len(published) >= max_count:
+            break
+        if normalize_text(item["title"]) in existing_titles:
+            continue
+        title, cat_name, indexed_ok, indexnow_status = publish_candidate(
+            item, existing_titles, recent_posts
+        )
+        if title:
+            published.append((title, cat_name, indexed_ok, indexnow_status))
+    return published
 
 
 def run() -> None:
@@ -1319,94 +1506,118 @@ def run() -> None:
     slot = detect_active_slot(force_local=force_local)
     now_paris = datetime.now(PARIS_TZ).strftime("%Y-%m-%d %H:%M")
     if not slot:
-        print(f"    [Horaire] Heure Paris actuelle ({now_paris}) hors créneaux 11h / 16h, rien à publier.")
+        print(f"    [Horaire] Heure Paris actuelle ({now_paris}) hors fenêtres de publication (7h-22h), rien à publier.")
         report_to_orchestrator(
             "ok",
-            f"Hors créneau planifié (11h / 16h Paris) à {now_paris}.",
+            f"Hors fenêtre de publication (7h-22h Paris) à {now_paris}.",
             {"published_count": 0, "executed_commands": command_names},
         )
         return
 
     print(f"    [Créneau actif] {slot} (Paris : {now_paris})")
+
+    # Sans API REST, ni quotas ni anti-doublon ne sont vérifiables : on signale
+    # la panne à brainbot au lieu de terminer en « succès » sans rien publier.
+    api_ok, api_detail = check_wp_api_health()
+    if not api_ok:
+        print(f"    [Site] API WordPress en échec ({api_detail}) : publication suspendue.")
+        report_to_orchestrator(
+            "error",
+            f"Site WordPress en erreur ({api_detail} sur /wp-json/) : publication suspendue, vérifier le site.",
+            {"slot": slot, "published_count": 0, "wp_api": api_detail, "executed_commands": command_names},
+        )
+        return
+
+    # Quotas journaliers (jour de Paris) : un run répété ou décalé ne republie
+    # pas ce qui est déjà paru aujourd'hui. Quota inconnu (None) = pas de publication.
+    # Objectifs : 1 Monde + 3 locaux (Ariège / Midi-Pyrénées) par jour ;
+    # les faits divers sont toujours publiés, même quota local atteint.
+    day_start_iso, _afternoon_start_iso = paris_day_bounds_utc()
+    world_cat_id = get_or_create_category("Monde")
+    monde_today = count_posts_since(day_start_iso, world_cat_id)
+    total_today = count_posts_since(day_start_iso)
+    if monde_today is None or total_today is None:
+        print("    [Quota] Comptage impossible (API WordPress) : publication suspendue par prudence.")
+        report_to_orchestrator(
+            "error",
+            "Quota journalier invérifiable (API WordPress) : publication suspendue pour éviter les doublons.",
+            {"slot": slot, "published_count": 0, "executed_commands": command_names},
+        )
+        return
+    local_today = max(0, total_today - monde_today)
+
     existing_titles = get_already_published_titles()
     recent_posts = get_recent_posts_for_internal_linking()
     published_items: list[str] = []
     indexnow_success_count = 0
+    indexnow_statuses: list[str] = []
 
-    if slot == "11h":
-        # 1. Article catégorie "Monde" à 11h
-        world_cat_id = get_or_create_category("Monde")
-        if not has_published_world_today(world_cat_id):
-            world_candidates = collect_ranked_candidates(
-                WORLD_RSS_SOURCES,
-                existing_titles,
-                is_world=True,
-                limit_per_feed=10,
-                forced_category="Monde",
-            )
-            title, cat, ok = publish_first_valid(world_candidates, existing_titles, recent_posts)
-            if title:
-                published_items.append(f"[{cat}] {title}")
-                if ok:
-                    indexnow_success_count += 1
-        else:
-            print("    [Info Monde] Un article Monde a déjà été publié au cours des dernières 24h.")
-
-        # 2. Article "Midi pyrénées" à 11h
-        midi_candidates = collect_ranked_candidates(
-            LOCAL_RSS_SOURCES,
-            existing_titles,
-            is_world=False,
-            limit_per_feed=6,
-            prefer_midi_pyrenees=True,
-            forced_category="Midi pyrénées",
-        )
-        title, cat, ok = publish_first_valid(midi_candidates, existing_titles, recent_posts)
-        if title:
+    def _record(results: list[tuple[str, str, bool, str]]) -> None:
+        nonlocal indexnow_success_count
+        for title, cat, ok, ix_status in results:
             published_items.append(f"[{cat}] {title}")
+            indexnow_statuses.append(ix_status)
             if ok:
                 indexnow_success_count += 1
 
-    elif slot == "16h":
-        # 1 article au choix parmi Faits divers (prioritaires si présents), Local ou Monde
-        fd_candidates = collect_ranked_candidates(
-            FAITS_DIVERS_RSS_SOURCES,
-            existing_titles,
-            is_world=False,
-            limit_per_feed=6,
-            prefer_faits_divers=True,
-            forced_category="Faits divers",
-        )
+    # 1. Faits divers d'abord, toujours : un fait divers Ariège/Midi-Pyrénées
+    #    ne doit pas attendre le lendemain, même si le quota local est rempli.
+    fd_candidates = collect_ranked_candidates(
+        FAITS_DIVERS_RSS_SOURCES,
+        existing_titles,
+        is_world=False,
+        limit_per_feed=8,
+        prefer_faits_divers=True,
+        forced_category="Faits divers",
+    )
+    fd_published = publish_up_to(fd_candidates, FD_MAX_PER_RUN, existing_titles, recent_posts)
+    _record(fd_published)
+    local_today += len(fd_published)
+
+    # 2. Remplir le quota local du jour (Ariège en priorité via les sources
+    #    locales, puis Midi-Pyrénées).
+    remaining = daily_quota_remaining(monde_today, local_today)
+    if remaining["local_restant"] > 0:
         local_candidates = collect_ranked_candidates(
             LOCAL_RSS_SOURCES,
             existing_titles,
             is_world=False,
-            limit_per_feed=6,
+            limit_per_feed=8,
+            prefer_midi_pyrenees=True,
             prefer_faits_divers=True,
         )
+        local_published = publish_up_to(
+            local_candidates, remaining["local_restant"], existing_titles, recent_posts
+        )
+        _record(local_published)
+        local_today += len(local_published)
+    else:
+        print(f"    [Info Local] Quota local du jour déjà rempli ({local_today} article(s)).")
+
+    # 3. L'article Monde du jour.
+    remaining = daily_quota_remaining(monde_today, local_today)
+    if remaining["monde"]:
         world_candidates = collect_ranked_candidates(
             WORLD_RSS_SOURCES,
             existing_titles,
             is_world=True,
-            limit_per_feed=6,
+            limit_per_feed=10,
             forced_category="Monde",
         )
-        combined_choice = sorted(
-            fd_candidates + local_candidates + world_candidates,
-            key=lambda x: x["score"],
-            reverse=True,
-        )
-        title, cat, ok = publish_first_valid(combined_choice, existing_titles, recent_posts)
-        if title:
-            published_items.append(f"[{cat}] {title}")
-            if ok:
-                indexnow_success_count += 1
+        world_published = publish_up_to(world_candidates, 1, existing_titles, recent_posts)
+        _record(world_published)
+        monde_today += len(world_published)
+    else:
+        print("    [Info Monde] Quota Monde du jour déjà rempli.")
 
     if published_items:
         summary_msg = (
             f"[{slot}] {len(published_items)} article(s) publié(s) (IndexNow OK: {indexnow_success_count}/{len(published_items)}) : "
             + " | ".join(published_items)
         )
+        indexnow_failures = [s for s in indexnow_statuses if s != "ok"]
+        if indexnow_failures:
+            summary_msg += f" — ⚠️ IndexNow en échec : {', '.join(indexnow_failures)}"
         report_to_orchestrator(
             "ok",
             summary_msg,
@@ -1414,6 +1625,7 @@ def run() -> None:
                 "slot": slot,
                 "published_count": len(published_items),
                 "indexnow_indexed_count": indexnow_success_count,
+                "indexnow_statuses": indexnow_statuses,
                 "articles": published_items,
                 "executed_commands": command_names,
             },
