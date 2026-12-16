@@ -1,4 +1,4 @@
-"""Tests des fenêtres de publication, des quotas et d'IndexNow.
+"""Tests des fenêtres de publication, des quotas, de SureRank et d'IndexNow.
 
 Aucun appel réseau réel : requests est remplacé par de faux objets.
 """
