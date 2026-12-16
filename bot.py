@@ -274,9 +274,14 @@ def build_surerank_meta(seo_title: str, meta_description: str) -> dict:
     site à la description. On écrit donc les valeurs déjà formatées par le
     bot (titre ≤ 60 caractères, description ≤ 155, mot-clé cible présent).
     """
+    description = (meta_description or "").strip()
+    if len(description) > MAX_META_LEN:
+        description = enforce_max_chars(description, MAX_META_LEN)
     return {
         "page_title": enforce_max_chars(seo_title, MAX_TITLE_LEN),
-        "page_description": enforce_max_chars(meta_description, MAX_META_LEN),
+        # La description garde sa ponctuation finale (enforce_max_chars la
+        # retirerait) tant qu'elle tient dans la limite.
+        "page_description": description,
     }
 
 
