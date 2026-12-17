@@ -841,8 +841,14 @@ def score_entry_importance(
     return score
 
 
+# Slugs des articles déjà publiés (remplis par get_already_published_titles) :
+# un slug déjà pris signifie que WordPress créerait un « -2 », donc un doublon.
+PUBLISHED_SLUGS: set[str] = set()
+
+
 def get_already_published_titles() -> list[str]:
     titles: list[str] = []
+    PUBLISHED_SLUGS.clear()
     try:
         for page in (1, 2):
             res = requests.get(
@@ -863,6 +869,9 @@ def get_already_published_titles() -> list[str]:
                         )
                         if t:
                             titles.append(t)
+                        slug = str(post.get("slug") or "").strip()
+                        if slug:
+                            PUBLISHED_SLUGS.add(slug)
                 if len(batch) < 100:
                     break
             else:
@@ -1269,6 +1278,29 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
     return None, ""
 
 
+_TITLE_STOPWORDS = {
+    "dans", "avec", "pour", "chez", "sous", "entre", "apres", "avant",
+    "plus", "tres", "aussi", "alors", "ainsi", "depuis", "contre", "vers",
+    "sur", "par", "aux", "des", "les", "une", "est", "sont", "qui", "que",
+    "ariege", "pyrenees", "midi",
+    # Mots génériques des faits divers : deux accidents distincts sur la même
+    # autoroute ne doivent pas être confondus (Montpellier vs Vinassan, 17/12).
+    "pres", "accident", "autoroute", "circulation", "route", "france",
+}
+
+
+def _title_tokens(text: str) -> set[str]:
+    """Jetons significatifs d'un titre : mots de 3+ lettres et codes courts
+    avec chiffre (a9, rn20…), hors mots-outils et géographie générique."""
+    tokens = set()
+    for tok in re.split(r"[^a-z0-9]+", normalize_text(text)):
+        if not tok or tok in _TITLE_STOPWORDS:
+            continue
+        if len(tok) >= 3 or any(ch.isdigit() for ch in tok):
+            tokens.add(tok)
+    return tokens
+
+
 def is_already_published(clean_title: str, existing_titles: list[str]) -> bool:
     norm_title = normalize_text(clean_title)
     if not norm_title:
@@ -1282,6 +1314,21 @@ def is_already_published(clean_title: str, existing_titles: list[str]) -> bool:
     if len(significant_words) >= 3:
         for existing in existing_titles:
             if all(w in existing for w in significant_words[:3]):
+                return True
+
+    # Similarité par jetons : le titre publié est réécrit par l'IA (SEO), donc
+    # différent du titre source. Deux titres qui partagent au moins 3 jetons
+    # significatifs et au moins la moitié des jetons du plus court parlent du
+    # même événement (ex. « trois morts… choc… contresens » vs « trois
+    # personnes tuées… choc frontal » sur l'A9 le 17/12/2026).
+    tokens = _title_tokens(clean_title)
+    if len(tokens) >= 3:
+        for existing in existing_titles:
+            existing_tokens = _title_tokens(existing)
+            if len(existing_tokens) < 3:
+                continue
+            shared = tokens & existing_tokens
+            if len(shared) >= 3 and len(shared) / min(len(tokens), len(existing_tokens)) >= 0.5:
                 return True
     return False
 
@@ -1370,6 +1417,14 @@ def publish_candidate(
             is_world=is_world,
             forced_category=forced_category,
         )
+        # Revérification après réécriture : le titre SEO final peut être un
+        # doublon alors que le titre source ne l'était pas en apparence
+        # (doublons A9 du 17/12/2026). On s'arrête avant catégories, tags,
+        # image et publication.
+        final_title = enforce_max_chars(article["titre_seo"], MAX_TITLE_LEN)
+        if is_already_published(final_title, existing_titles) or article.get("slug_url") in PUBLISHED_SLUGS:
+            print(f"    [Ignoré - doublon après réécriture] {final_title}")
+            return None, None, False, "doublon"
         cat_name = "Monde" if is_world else article["nom_categorie"]
         cat_id = get_or_create_category(cat_name)
 
@@ -1388,7 +1443,6 @@ def publish_candidate(
             is_world=is_world,
         )
 
-        final_title = enforce_max_chars(article["titre_seo"], MAX_TITLE_LEN)
         assert len(final_title) <= MAX_TITLE_LEN, f"Titre trop long : {len(final_title)}"
 
         post_data = {
@@ -1444,6 +1498,9 @@ def publish_candidate(
                 )
 
             existing_titles.append(normalize_text(final_title))
+            existing_titles.append(normalize_text(clean_title))
+            if article.get("slug_url"):
+                PUBLISHED_SLUGS.add(article["slug_url"])
             print(
                 f"    [SUCCÈS {label} ({len(final_title)} car. | Mot-clé: '{focus_keyword}')] "
                 f"Article publié dans '{cat_name}' : {final_title} -> {post_url}"
