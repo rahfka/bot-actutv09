@@ -794,6 +794,24 @@ def fetch_article_context(link: str, fallback_summary: str) -> str:
         return fallback_summary
 
 
+LOCAL_CATEGORIES = ("Midi pyrénées", "Société")
+
+
+def detect_local_category(title: str, summary: str) -> str:
+    """Catégorie du quota local : jamais Faits divers.
+
+    Le quota local (3/jour) doit se remplir en Midi pyrénées / Société ;
+    les faits divers ont leur propre passe, toujours publiée. Sans cette
+    séparation, detect_preferred_category classait presque tout en Faits
+    divers (1 mot-clé suffit) et les rubriques locales restaient vides
+    (17/12/2026 : 12 faits divers sur 13 articles).
+    """
+    norm = normalize_text(f"{title} {summary}")
+    if any(k in norm for k in ("societe", "education", "college", "lycee", "ecole", "sante", "hopital", "logement", "emploi", "agriculture", "culture", "festival", "sport")):
+        return "Société"
+    return "Midi pyrénées"
+
+
 def detect_preferred_category(title: str, summary: str, is_world: bool = False) -> str:
     """Déduit la catégorie la plus adaptée à partir du contenu."""
     if is_world:
@@ -1323,12 +1341,32 @@ def is_already_published(clean_title: str, existing_titles: list[str]) -> bool:
     # personnes tuées… choc frontal » sur l'A9 le 17/12/2026).
     tokens = _title_tokens(clean_title)
     if len(tokens) >= 3:
+        # Fréquence des jetons dans les titres déjà publiés : un jeton rare
+        # (CBD, un nom propre…) partagé par deux titres du même jour désigne
+        # le même événement même si le reste du vocabulaire diffère.
+        token_freq: dict[str, int] = {}
+        existing_token_sets = []
         for existing in existing_titles:
             existing_tokens = _title_tokens(existing)
+            existing_token_sets.append(existing_tokens)
+            for tok in existing_tokens:
+                token_freq[tok] = token_freq.get(tok, 0) + 1
+        for existing_tokens in existing_token_sets:
             if len(existing_tokens) < 3:
                 continue
             shared = tokens & existing_tokens
             if len(shared) >= 3 and len(shared) / min(len(tokens), len(existing_tokens)) >= 0.5:
+                return True
+            # Cas CBD de Foix (17/12/2026) : « relaxe requise pour le
+            # producteur de CBD Alain » vs « Producteur CBD Ariège jugé au
+            # tribunal » ne partagent que {producteur, cbd} — mais cbd est
+            # rare : deux jetons partagés dont un rare suffisent.
+            rare_shared = [tok for tok in shared if token_freq.get(tok, 0) <= 2 and len(tok) >= 3]
+            if (
+                len(shared) >= 2
+                and rare_shared
+                and len(shared) / min(len(tokens), len(existing_tokens)) >= 0.34
+            ):
                 return True
     return False
 
@@ -1341,6 +1379,7 @@ def collect_ranked_candidates(
     prefer_midi_pyrenees: bool = False,
     prefer_faits_divers: bool = False,
     forced_category: str | None = None,
+    local_categories_only: bool = False,
 ) -> list[dict]:
     """Collecte les entrées RSS, filtre les doublons et les sujets faibles, et trie par importance."""
     seen_norm_titles = set(existing_titles)
@@ -1389,7 +1428,11 @@ def collect_ranked_candidates(
                 "link": entry.get("link", ""),
                 "score": importance_score,
                 "is_world": is_world,
-                "forced_category": forced_category or detect_preferred_category(clean_title, clean_summary, is_world=is_world),
+                "forced_category": forced_category or (
+                    detect_local_category(clean_title, clean_summary)
+                    if local_categories_only
+                    else detect_preferred_category(clean_title, clean_summary, is_world=is_world)
+                ),
             })
 
     candidates.sort(key=lambda item: item["score"], reverse=True)
@@ -1610,7 +1653,21 @@ def run() -> None:
             {"slot": slot, "published_count": 0, "executed_commands": command_names},
         )
         return
-    local_today = max(0, total_today - monde_today)
+    # Le quota local se compte sur les rubriques locales (Midi pyrénées,
+    # Société) : les faits divers, toujours publiés, ne le remplissent pas.
+    local_today = 0
+    for local_cat in LOCAL_CATEGORIES:
+        local_cat_id = get_or_create_category(local_cat)
+        local_count = count_posts_since(day_start_iso, local_cat_id)
+        if local_count is None:
+            print("    [Quota] Comptage local impossible (API WordPress) : publication suspendue par prudence.")
+            report_to_orchestrator(
+                "error",
+                "Quota local invérifiable (API WordPress) : publication suspendue pour éviter les doublons.",
+                {"slot": slot, "published_count": 0, "executed_commands": command_names},
+            )
+            return
+        local_today += local_count
 
     existing_titles = get_already_published_titles()
     recent_posts = get_recent_posts_for_internal_linking()
@@ -1638,7 +1695,7 @@ def run() -> None:
     )
     fd_published = publish_up_to(fd_candidates, FD_MAX_PER_RUN, existing_titles, recent_posts)
     _record(fd_published)
-    local_today += len(fd_published)
+    # Les faits divers ne remplissent pas le quota local (voir comptage).
     faits_divers_today = len(fd_published)
 
     # 2. Remplir le quota local du jour (Ariège en priorité via les sources
@@ -1652,6 +1709,7 @@ def run() -> None:
             limit_per_feed=8,
             prefer_midi_pyrenees=True,
             prefer_faits_divers=True,
+            local_categories_only=True,
         )
         local_published = publish_up_to(
             local_candidates, remaining["local_restant"], existing_titles, recent_posts
