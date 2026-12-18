@@ -1197,6 +1197,40 @@ def rewrite_article_seo(
     return article
 
 
+def _score_unsplash_photo(photo: dict, keyword: str, context_text: str = "") -> int:
+    """Pertinence d'une photo Unsplash pour l'article.
+
+    Avant : per_page=1, premier résultat pris aveuglément — d'où des images
+    hors sujet sur ActuTV09 comme sur AutoDetails (même famille de défaut,
+    constatée le 18/12/2026). On score maintenant l'alt_description, la
+    description et les tags contre le mot-clé et le titre de l'article.
+    """
+    text = normalize_text(
+        " ".join(
+            [
+                str(photo.get("alt_description") or ""),
+                str(photo.get("description") or ""),
+                " ".join(str(t.get("title") or "") for t in (photo.get("tags") or []) if isinstance(t, dict)),
+            ]
+        )
+    )
+    if not text:
+        return 0
+    score = 0
+    kw_tokens = [t for t in re.split(r"[^a-z0-9]+", normalize_text(keyword)) if len(t) >= 3]
+    for tok in kw_tokens:
+        if tok in text:
+            score += 3
+    ctx_tokens = {
+        t for t in re.split(r"[^a-z0-9]+", normalize_text(context_text))
+        if len(t) >= 5 and t not in _TITLE_STOPWORDS
+    }
+    for tok in ctx_tokens:
+        if tok in text:
+            score += 1
+    return score
+
+
 def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = False) -> tuple[int | None, str]:
     unsplash_key = request_key_from_orchestrator("unsplash", UNSPLASH_ACCESS_KEY)
     if not unsplash_key:
@@ -1217,7 +1251,7 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
                 search_url,
                 params={
                     "query": kw,
-                    "per_page": 1,
+                    "per_page": 10,
                     "orientation": "landscape",
                     "client_id": unsplash_key,
                 },
@@ -1226,7 +1260,17 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
             res.raise_for_status()
             results = res.json().get("results") or []
             if results:
-                photo = results[0]
+                scored = sorted(
+                    results,
+                    key=lambda p: _score_unsplash_photo(p, kw, alt_description),
+                    reverse=True,
+                )
+                photo = scored[0]
+                best_score = _score_unsplash_photo(photo, kw, alt_description)
+                print(
+                    f"    [Images] Unsplash '{kw}' : {len(results)} résultats, "
+                    f"choisie (score {best_score}) : {str(photo.get('alt_description') or '')[:80]}"
+                )
                 break
         except Exception as e:
             print(f"    [Avertissement Unsplash '{kw}'] {e}")
