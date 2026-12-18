@@ -30,3 +30,12 @@ def test_unsplash_id_lu_dans_description():
 def test_signature_media():
     media = {"media_details": {"filesize": 12345, "width": 1080, "height": 720}}
     assert bot._media_signature(media) == (12345, 1080, 720)
+
+
+def test_quota_unsplash_lu_et_affiche():
+    bot._UNSPLASH_QUOTA.update({"limit": None, "remaining": None})
+    assert "non lu" in bot.unsplash_quota_line()
+    bot._note_unsplash_quota({"X-Ratelimit-Limit": "50", "X-Ratelimit-Remaining": "37"})
+    assert bot.unsplash_quota_line() == "[Images] Quota Unsplash : 37/50 requêtes restantes cette heure"
+    bot._note_unsplash_quota({"X-Ratelimit-Limit": "50", "X-Ratelimit-Remaining": "4"})
+    assert "marge faible" in bot.unsplash_quota_line()
