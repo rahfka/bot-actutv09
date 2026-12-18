@@ -1197,6 +1197,131 @@ def rewrite_article_seo(
     return article
 
 
+
+# --- Anti-doublon visuel (18/12/2026) -------------------------------------
+# Constat : la même photo d'accident illustrait 3 articles distincts
+# (Auch, Nîmes, Ariège). Le scoring choisissait la meilleure photo du
+# mot-clé sans mémoire des photos déjà utilisées. On mémorise l'id
+# Unsplash dans la description du média WordPress et on exclut les ids
+# déjà en médiathèque ; un rattrapage remplace les doublons existants
+# (signature fichiers identique ou même id Unsplash).
+
+_USED_UNSPLASH_IDS: set[str] | None = None
+
+
+def _unsplash_id_from_media(media: dict) -> str:
+    desc = ""
+    raw = media.get("description") or {}
+    if isinstance(raw, dict):
+        desc = str(raw.get("rendered") or "")
+    m = re.search(r"unsplash_id:([A-Za-z0-9_-]+)", desc)
+    return m.group(1) if m else ""
+
+
+def _media_signature(media: dict) -> tuple:
+    details = media.get("media_details") or {}
+    return (details.get("filesize"), details.get("width"), details.get("height"))
+
+
+def _recent_media(limit: int = 100) -> list[dict]:
+    try:
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/media",
+            params={"per_page": limit, "_fields": "id,description,caption,alt_text,media_details,source_url"},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=20,
+        )
+        if res.status_code == 200:
+            data = res.json()
+            return data if isinstance(data, list) else []
+    except Exception as e:
+        print(f"    [Images] Lecture médiathèque impossible : {e}")
+    return []
+
+
+def _used_unsplash_ids() -> set[str]:
+    global _USED_UNSPLASH_IDS
+    if _USED_UNSPLASH_IDS is None:
+        _USED_UNSPLASH_IDS = {
+            uid for uid in (_unsplash_id_from_media(m) for m in _recent_media()) if uid
+        }
+    return _USED_UNSPLASH_IDS
+
+
+def _pick_unused_photo(results: list[dict], keyword: str, context: str, used_ids: set[str]) -> dict | None:
+    scored = sorted(
+        results,
+        key=lambda p: _score_unsplash_photo(p, keyword, context),
+        reverse=True,
+    )
+    for photo in scored:
+        if str(photo.get("id") or "") not in used_ids:
+            return photo
+    return None
+
+
+def backfill_duplicate_images(max_replace: int = 3) -> int:
+    """Remplace les images à la une dupliquées des articles récents.
+
+    Doublon = même signature fichier (taille + dimensions) ou même id
+    Unsplash sur plusieurs articles. Le premier article (le plus récent)
+    garde son image ; les suivants sont ré-illustrés avec leur mot-clé.
+    """
+    try:
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/posts",
+            params={"per_page": 30, "_fields": "id,title,featured_media,slug"},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=20,
+        )
+        if res.status_code != 200:
+            return 0
+        posts = res.json()
+    except Exception as e:
+        print(f"    [Images] Rattrapage doublons impossible : {e}")
+        return 0
+    media_by_id = {m.get("id"): m for m in _recent_media()}
+    seen_signatures: dict[tuple, int] = {}
+    seen_ids: dict[str, int] = {}
+    replaced = 0
+    for post in posts:
+        if replaced >= max_replace:
+            break
+        media_id = post.get("featured_media")
+        media = media_by_id.get(media_id)
+        if not media_id or not media:
+            continue
+        sig = _media_signature(media)
+        uid = _unsplash_id_from_media(media)
+        duplicate = (sig[0] and sig in seen_signatures) or (uid and uid in seen_ids)
+        if sig[0]:
+            seen_signatures.setdefault(sig, post["id"])
+        if uid:
+            seen_ids.setdefault(uid, post["id"])
+        if not duplicate:
+            continue
+        title = str((post.get("title") or {}).get("rendered") or "")
+        alt = str(media.get("alt_text") or title)
+        keyword = alt.split("—")[0].strip() or title
+        new_id, _ = upload_unsplash_image(keyword, alt)
+        if new_id:
+            try:
+                upd = requests.post(
+                    f"{WP_URL}/wp-json/wp/v2/posts/{post['id']}",
+                    json={"featured_media": new_id},
+                    auth=WP_AUTH,
+                    headers=HEADERS_WP,
+                    timeout=20,
+                )
+                if upd.status_code == 200:
+                    replaced += 1
+                    print(f"    [Images] Doublon remplacé sur l'article {post['id']} ({title[:50]})")
+            except Exception as e:
+                print(f"    [Images] Remplacement doublon article {post['id']} : {e}")
+    return replaced
+
 def _score_unsplash_photo(photo: dict, keyword: str, context_text: str = "") -> int:
     """Pertinence d'une photo Unsplash pour l'article.
 
@@ -1260,12 +1385,10 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
             res.raise_for_status()
             results = res.json().get("results") or []
             if results:
-                scored = sorted(
-                    results,
-                    key=lambda p: _score_unsplash_photo(p, kw, alt_description),
-                    reverse=True,
-                )
-                photo = scored[0]
+                photo = _pick_unused_photo(results, kw, alt_description, _used_unsplash_ids())
+                if photo is None:
+                    print(f"    [Images] Unsplash '{kw}' : toutes les photos déjà utilisées, mot-clé suivant")
+                    continue
                 best_score = _score_unsplash_photo(photo, kw, alt_description)
                 print(
                     f"    [Images] Unsplash '{kw}' : {len(results)} résultats, "
@@ -1326,13 +1449,20 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
                 f'Photo : <a href="{photographer_url}?utm_source=ariege_actu&utm_medium=referral" '
                 f'target="_blank" rel="noopener">{photographer}</a> / Unsplash'
             )
+            photo_id = str(photo.get("id") or "")
             requests.post(
                 f"{WP_URL}/wp-json/wp/v2/media/{media_id}",
-                json={"alt_text": alt_description, "caption": caption},
+                json={
+                    "alt_text": alt_description,
+                    "caption": caption,
+                    "description": f"unsplash_id:{photo_id}" if photo_id else "",
+                },
                 auth=WP_AUTH,
                 headers=HEADERS_WP,
                 timeout=15,
             )
+            if photo_id:
+                _used_unsplash_ids().add(photo_id)
             return media_id, source_url
         print(f"    [Erreur Upload Média WP {media_res.status_code}] {media_res.text[:200]}")
     except Exception as e:
@@ -1778,6 +1908,13 @@ def run() -> None:
         monde_today += len(world_published)
     else:
         print("    [Info Monde] Quota Monde du jour déjà rempli.")
+
+    # Rattrapage anti-doublon visuel : remplace les images répétées des
+    # articles récents (3 max par run, sans bloquer la publication).
+    try:
+        backfill_duplicate_images()
+    except Exception as e:
+        print(f"    [Images] Rattrapage doublons en échec : {e}")
 
     if published_items:
         summary_msg = (
