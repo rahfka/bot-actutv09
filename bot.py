@@ -1322,6 +1322,33 @@ def backfill_duplicate_images(max_replace: int = 3) -> int:
                 print(f"    [Images] Remplacement doublon article {post['id']} : {e}")
     return replaced
 
+
+_UNSPLASH_QUOTA = {"limit": None, "remaining": None}
+
+
+def _note_unsplash_quota(headers) -> None:
+    """Mémorise le quota Unsplash renvoyé par l'API (X-Ratelimit-*)."""
+    try:
+        limit = headers.get("X-Ratelimit-Limit")
+        remaining = headers.get("X-Ratelimit-Remaining")
+        if limit is not None:
+            _UNSPLASH_QUOTA["limit"] = int(limit)
+        if remaining is not None:
+            _UNSPLASH_QUOTA["remaining"] = int(remaining)
+    except (TypeError, ValueError):
+        pass
+
+
+def unsplash_quota_line() -> str:
+    limit = _UNSPLASH_QUOTA["limit"]
+    remaining = _UNSPLASH_QUOTA["remaining"]
+    if limit is None or remaining is None:
+        return "[Images] Quota Unsplash : non lu ce run"
+    line = f"[Images] Quota Unsplash : {remaining}/{limit} requêtes restantes cette heure"
+    if remaining <= 10:
+        line += " — ⚠️ marge faible"
+    return line
+
 def _score_unsplash_photo(photo: dict, keyword: str, context_text: str = "") -> int:
     """Pertinence d'une photo Unsplash pour l'article.
 
@@ -1382,6 +1409,7 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
                 },
                 timeout=15,
             )
+            _note_unsplash_quota(res.headers)
             res.raise_for_status()
             results = res.json().get("results") or []
             if results:
@@ -1915,6 +1943,8 @@ def run() -> None:
         backfill_duplicate_images()
     except Exception as e:
         print(f"    [Images] Rattrapage doublons en échec : {e}")
+
+    print(f"    {unsplash_quota_line()}")
 
     if published_items:
         summary_msg = (
