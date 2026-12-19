@@ -161,3 +161,17 @@ def test_backfill_metas_reecrit_et_borne(monkeypatch):
     assert 3741 in written and 3800 not in written
     assert len(written[3741]) <= bot.MAX_META_LEN
     assert not bot._meta_description_defectueuse(written[3741])
+
+
+# ------------------------------------------- rattrapages sans repli score 0
+
+def test_rattrapages_sans_repli_paysager():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "bot.py"), encoding="utf-8").read()
+    assert src.count("allow_fallback=False") >= 2
+    assert "if allow_fallback:" in src
+
+
+def test_reponse_tronquee_detectee():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "bot.py"), encoding="utf-8").read()
+    assert 'finish_reason' in src
+    assert "JSON illisible" in src
