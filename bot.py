@@ -1352,6 +1352,107 @@ def backfill_duplicate_images(max_replace: int = 3) -> int:
     return replaced
 
 
+def _fetch_unsplash_photo(photo_id: str, unsplash_key: str) -> dict | None:
+    try:
+        res = requests.get(
+            f"https://api.unsplash.com/photos/{photo_id}",
+            params={"client_id": unsplash_key},
+            timeout=15,
+        )
+        _note_unsplash_quota(res.headers)
+        if res.status_code == 200:
+            data = res.json()
+            return data if isinstance(data, dict) else None
+    except Exception as e:
+        print(f"    [Images] Lecture photo Unsplash {photo_id} impossible : {e}")
+    return None
+
+
+def _photo_offtopic(photo: dict, queries: list[str], context: str = "") -> bool:
+    """Photo hors sujet : portrait de stock, ou aucun mot des requêtes
+    anglaises du sujet retrouvé dans ses métadonnées (score 0 partout).
+    Sans requête déductible, on ne juge pas."""
+    if _is_portrait_photo(photo):
+        return True
+    if not queries:
+        return False
+    return all(_score_unsplash_photo(photo, q, context) == 0 for q in queries)
+
+
+def backfill_offtopic_images(max_replace: int = 3) -> int:
+    """Ré-illustre les articles récents dont l'image est hors sujet.
+
+    Constat du 19/12/2026 : colline pour une corrida, élagueur pour un
+    secours pompiers, portraits de stock sur des personnes réelles. Le
+    détecteur relit les métadonnées Unsplash de la photo en place (id
+    stocké dans la description du média) et la note contre les requêtes
+    anglaises du sujet ; score 0 ou portrait → nouvelle illustration
+    (3 max par run, budget séparé des quotas de publication)."""
+    unsplash_key = request_key_from_orchestrator("unsplash", UNSPLASH_ACCESS_KEY)
+    if not unsplash_key:
+        return 0
+    try:
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/posts",
+            params={"per_page": 30, "_fields": "id,title,featured_media,slug"},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=20,
+        )
+        if res.status_code != 200:
+            return 0
+        posts = res.json()
+    except Exception as e:
+        print(f"    [Images] Rattrapage hors-sujet impossible : {e}")
+        return 0
+    media_by_id = {m.get("id"): m for m in _recent_media()}
+    replaced = 0
+    for post in posts:
+        if replaced >= max_replace:
+            break
+        media_id = post.get("featured_media")
+        media = media_by_id.get(media_id)
+        if not media_id or not media:
+            continue
+        uid = _unsplash_id_from_media(media)
+        if not uid:
+            continue
+        title = str((post.get("title") or {}).get("rendered") or "")
+        alt = str(media.get("alt_text") or title)
+        stored = re.search(
+            r"photo_query:([a-z0-9 ]+)",
+            str((media.get("description") or {}).get("rendered") or ""),
+        )
+        queries = [stored.group(1).strip()] if stored else _english_queries_for(f"{title} {alt}")
+        photo = _fetch_unsplash_photo(uid, unsplash_key)
+        if photo is None:
+            continue
+        if not _photo_offtopic(photo, queries, alt):
+            continue
+        is_world = "actu-monde" in str(media.get("source_url") or "")
+        print(
+            f"    [Images] Hors sujet détecté article {post['id']} ({title[:50]}) : "
+            f"« {str(photo.get('alt_description') or '')[:60]} » → ré-illustration"
+        )
+        new_id, _ = upload_unsplash_image(queries or alt, alt, is_world=is_world)
+        if not new_id:
+            continue
+        try:
+            upd = requests.post(
+                f"{WP_URL}/wp-json/wp/v2/posts/{post['id']}",
+                json={"featured_media": new_id},
+                auth=WP_AUTH,
+                headers=HEADERS_WP,
+                timeout=20,
+            )
+            if upd.status_code == 200:
+                replaced += 1
+                print(f"    [Images] Image hors sujet remplacée sur l'article {post['id']}")
+        except Exception as e:
+            print(f"    [Images] Remplacement hors sujet article {post['id']} : {e}")
+    return replaced
+
+
 _UNSPLASH_QUOTA = {"limit": None, "remaining": None}
 
 
@@ -2098,6 +2199,13 @@ def run() -> None:
         backfill_duplicate_images()
     except Exception as e:
         print(f"    [Images] Rattrapage doublons en échec : {e}")
+
+    # Rattrapage hors-sujet : ré-illustre les images sans rapport avec
+    # l'article (portraits de stock, paysages génériques), 3 max par run.
+    try:
+        backfill_offtopic_images()
+    except Exception as e:
+        print(f"    [Images] Rattrapage hors-sujet en échec : {e}")
 
     print(f"    {unsplash_quota_line()}")
 
