@@ -27,6 +27,7 @@ FORCED_SLOT = os.environ.get("FORCED_SLOT", "auto").strip().lower()
 BRAINBOT_URL = os.environ.get("BRAINBOT_URL", "").strip().rstrip("/")
 BRAINBOT_REPORT_PATH = os.environ.get("BRAINBOT_REPORT_PATH", "/api/report").strip()
 BRAINBOT_BOT_KEY = os.environ.get("BRAINBOT_BOT_KEY", "actu").strip()
+BRAINBOT_BOT_TOKEN = os.environ.get("BRAINBOT_BOT_TOKEN", "").strip()
 ORCHESTRATOR_SECRET = os.environ.get("ORCHESTRATOR_SECRET", "").strip().strip()
 BOT_NAME = os.environ.get("BOT_NAME", "bot-actutv09").strip()
 
@@ -449,6 +450,11 @@ def count_posts_since(since_iso: str, category_id: int | None = None) -> int | N
 
 def _orchestrator_headers() -> dict[str, str]:
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if BRAINBOT_BOT_TOKEN:
+        # Token par bot : seul moyen d'obtenir les clés du coffre brainbot
+        # (le secret partagé y est refusé par conception). Brainbot
+        # l'accepte aussi sur report/commandes/événements du bot actu.
+        headers["X-Bot-Token"] = BRAINBOT_BOT_TOKEN
     if ORCHESTRATOR_SECRET:
         headers["Authorization"] = f"Bearer {ORCHESTRATOR_SECRET}"
         headers["X-Orchestrator-Secret"] = ORCHESTRATOR_SECRET
