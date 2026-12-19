@@ -93,3 +93,15 @@ def test_surerank_repli_si_route_absente(monkeypatch):
     monkeypatch.setattr(bot.requests, "post", fake_post)
     monkeypatch.setattr(bot.requests, "get", fake_get)
     assert bot.write_surerank_meta(42, "Titre SEO", "Description SEO.") is True
+
+
+def test_groq_sans_json_mode():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "bot.py"), encoding="utf-8").read()
+    groq_block = src[src.index("for groq_model in"):src.index("if not providers")]
+    assert '"json_mode": False' in groq_block
+    assert 'if provider.get("json_mode", True)' in src
+
+
+def test_erreur_http_journalisee_avec_corps():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "bot.py"), encoding="utf-8").read()
+    assert "response.text[:300]" in src
