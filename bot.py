@@ -823,7 +823,14 @@ def call_llm_json(prompt: str) -> str:
                 if not choices:
                     raise ValueError(f"Réponse {provider['name']} sans choix : {data}")
                 content = choices[0].get("message", {}).get("content", "")
+                finish = choices[0].get("finish_reason") or ""
                 if content:
+                    if finish == "length":
+                        print(
+                            f"    [Avertissement LLM {provider['name']}] Réponse tronquée "
+                            f"(finish_reason=length, {len(content)} caractères) : tentative suivante."
+                        )
+                        raise ValueError(f"Réponse {provider['name']} tronquée (length).")
                     return content
                 raise ValueError(f"Réponse {provider['name']} vide.")
             except Exception as exc:
@@ -1229,7 +1236,14 @@ def rewrite_article_seo(
     """
 
     content_str = call_llm_json(prompt)
-    article = extract_json_object(content_str)
+    try:
+        article = extract_json_object(content_str)
+    except ValueError:
+        print(
+            f"    [Avertissement LLM] JSON illisible ({len(content_str)} caractères) : "
+            f"{content_str[:120]!r}"
+        )
+        raise
 
     if not article.get("titre_seo") or not article.get("contenu_html"):
         raise ValueError("Champs obligatoires manquants ('titre_seo' ou 'contenu_html').")
@@ -1433,7 +1447,7 @@ def backfill_duplicate_images(max_replace: int = 3) -> int:
         # requête stockée n'est pas réutilisée : elle peut être la cause
         # du hors-sujet (voir backfill_offtopic_images).
         queries = _english_queries_for(f"{title} {alt}")
-        new_id, _ = upload_unsplash_image(queries or alt, alt)
+        new_id, _ = upload_unsplash_image(queries or alt, alt, allow_fallback=False)
         if new_id:
             try:
                 upd = requests.post(
@@ -1533,7 +1547,7 @@ def backfill_offtopic_images(max_replace: int = 3) -> int:
             f"    [Images] Hors sujet détecté article {post['id']} ({title[:50]}) : "
             f"« {str(photo.get('alt_description') or '')[:60]} » → ré-illustration"
         )
-        new_id, _ = upload_unsplash_image(queries or alt, alt, is_world=is_world)
+        new_id, _ = upload_unsplash_image(queries or alt, alt, is_world=is_world, allow_fallback=False)
         if not new_id:
             continue
         try:
@@ -1795,7 +1809,7 @@ def _score_unsplash_photo(photo: dict, keyword: str, context_text: str = "") -> 
     return score
 
 
-def upload_unsplash_image(keyword, alt_description: str, is_world: bool = False) -> tuple[int | None, str]:
+def upload_unsplash_image(keyword, alt_description: str, is_world: bool = False, allow_fallback: bool = True) -> tuple[int | None, str]:
     unsplash_key = request_key_from_orchestrator("unsplash", UNSPLASH_ACCESS_KEY)
     if not unsplash_key:
         return None, ""
@@ -1812,7 +1826,9 @@ def upload_unsplash_image(keyword, alt_description: str, is_world: bool = False)
     # (requête, seuil, est_repli) : les requêtes du sujet doivent atteindre
     # le seuil de pertinence ; les replis paysagers sont le dernier recours
     # (seuil 0, mais portraits toujours exclus) et sont signalés dans le log.
-    attempts = [(q, 3, False) for q in queries] + [(q, 0, True) for q in fallbacks]
+    attempts = [(q, 3, False) for q in queries]
+    if allow_fallback:
+        attempts += [(q, 0, True) for q in fallbacks]
 
     photo = None
     chosen_query = ""
