@@ -57,3 +57,14 @@ def test_nettoyage_requetes_llm():
     ]
     assert bot._clean_photo_queries("wild boar forest") == ["wild boar forest"]
     assert bot._clean_photo_queries(None) == []
+
+
+def test_detecteur_hors_sujet():
+    colline = {"alt_description": "green meadow with tree in fog", "tags": [{"title": "nature"}]}
+    assert bot._photo_offtopic(colline, ["town hall france"], "Maire du Barcarès") is True
+    pompiers = {"alt_description": "firefighters spraying water hose", "tags": [{"title": "firefighter"}]}
+    assert bot._photo_offtopic(pompiers, ["firefighters rescue"], "Pompiers Ariège") is False
+    portrait = {"alt_description": "smiling elderly woman portrait", "tags": []}
+    assert bot._photo_offtopic(portrait, ["mountain search rescue"], "Femme retrouvée") is True
+    # Sans requête déductible, on ne juge pas une photo non-portrait.
+    assert bot._photo_offtopic(colline, [], "Météo douce") is False
