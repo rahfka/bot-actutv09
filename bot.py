@@ -1552,6 +1552,84 @@ def backfill_offtopic_images(max_replace: int = 3) -> int:
     return replaced
 
 
+def _meta_description_defectueuse(description: str) -> bool:
+    """Meta description à réécrire : absente, collée au nom du site
+    (« ActuTv09<titre> », gabarit global SureRank), tronquée (« … »,
+    coupée en plein mot ou sans ponctuation finale) ou trop longue."""
+    desc = re.sub(r"\s+", " ", str(description or "")).strip()
+    if not desc:
+        return True
+    if len(desc) > MAX_META_LEN:
+        return True
+    if desc.endswith("…") or desc.endswith("..."):
+        return True
+    if desc[-1] not in ".!?":
+        return True
+    norm = normalize_text(desc)
+    if norm.startswith("actutv09") or norm.startswith("actu tv 09"):
+        return True
+    return False
+
+
+def backfill_metas(max_fix: int = 5) -> int:
+    """Réécrit les meta descriptions SureRank défectueuses des articles
+    récents (collées au nom du site, tronquées, absentes).
+
+    Les articles publiés avant la route officielle SureRank (PR #11,
+    19/12/2026) gardent la description du gabarit global. À chaque run,
+    on relit les metas des 30 derniers articles, on détecte les
+    descriptions défectueuses et on les réécrit depuis l'extrait de
+    l'article (borné, jamais de mot coupé), avec relecture de
+    confirmation via write_surerank_meta. Borné à max_fix par run :
+    le stock se résorbe en quelques jours."""
+    try:
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/posts",
+            params={"per_page": 30, "_fields": "id,title,excerpt,slug"},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=20,
+        )
+        if res.status_code != 200:
+            return 0
+        posts = res.json()
+    except Exception as e:
+        print(f"    [SureRank] Backfill métas impossible : {e}")
+        return 0
+    fixed = 0
+    for post in posts:
+        if fixed >= max_fix:
+            break
+        post_id = post.get("id")
+        if not post_id:
+            continue
+        try:
+            check = requests.get(
+                _surerank_route(),
+                params={"post_id": post_id, "post_type": "post"},
+                auth=WP_AUTH,
+                headers=HEADERS_WP,
+                timeout=15,
+            )
+            if check.status_code != 200:
+                continue
+            data = (check.json().get("data") or {}) if isinstance(check.json(), dict) else {}
+        except Exception:
+            continue
+        if not _meta_description_defectueuse(data.get("page_description") or ""):
+            continue
+        title = BeautifulSoup(
+            str((post.get("title") or {}).get("rendered") or ""), "html.parser"
+        ).get_text().strip()
+        excerpt = str((post.get("excerpt") or {}).get("rendered") or "")
+        new_desc = format_meta_description(excerpt, title)
+        seo_title = str(data.get("page_title") or "").strip() or title
+        if write_surerank_meta(post_id, seo_title, new_desc):
+            fixed += 1
+            print(f"    [SureRank] Meta réécrite (backfill) article {post_id} ({title[:50]})")
+    return fixed
+
+
 _UNSPLASH_QUOTA = {"limit": None, "remaining": None}
 
 
@@ -2305,6 +2383,13 @@ def run() -> None:
         backfill_offtopic_images()
     except Exception as e:
         print(f"    [Images] Rattrapage hors-sujet en échec : {e}")
+
+    # Backfill métas : réécrit les descriptions SureRank collées ou
+    # tronquées des anciens articles, 5 max par run.
+    try:
+        backfill_metas()
+    except Exception as e:
+        print(f"    [SureRank] Backfill métas en échec : {e}")
 
     print(f"    {unsplash_quota_line()}")
 

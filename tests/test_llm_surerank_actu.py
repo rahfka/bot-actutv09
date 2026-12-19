@@ -105,3 +105,59 @@ def test_groq_sans_json_mode():
 def test_erreur_http_journalisee_avec_corps():
     src = open(os.path.join(os.path.dirname(__file__), "..", "bot.py"), encoding="utf-8").read()
     assert "response.text[:300]" in src
+
+
+# ------------------------------------------------------- backfill métas
+
+def test_meta_defectueuse_collee_au_site():
+    assert bot._meta_description_defectueuse("ActuTv09Trois morts dans un accident en Ariège.") is True
+    assert bot._meta_description_defectueuse("actu tv 09 : les faits du jour en Ariège.") is True
+
+
+def test_meta_defectueuse_tronquee_ou_absente():
+    assert bot._meta_description_defectueuse("") is True
+    assert bot._meta_description_defectueuse("Un accident a eu lieu ce matin sur la route de…") is True
+    assert bot._meta_description_defectueuse("Un accident a eu lieu ce matin sur la route de Foix") is True
+    assert bot._meta_description_defectueuse("Phrase complète mais beaucoup trop longue. " * 6) is True
+
+
+def test_meta_saine_conservee():
+    assert bot._meta_description_defectueuse(
+        "Trois morts dans une collision sur l'A9 près de Narbonne : le parquet a ouvert une enquête."
+    ) is False
+
+
+def test_backfill_metas_reecrit_et_borne(monkeypatch):
+    posts = [
+        {"id": 3741, "title": {"rendered": "Ex-condamné"}, "excerpt": {"rendered": "<p>Un Néerlandais expulsé est revenu après un changement de nom légal et a été interdit de territoire pour dix ans.</p>"}, "slug": "x"},
+        {"id": 3800, "title": {"rendered": "Article sain"}, "excerpt": {"rendered": "<p>Extrait.</p>"}, "slug": "y"},
+    ]
+    metas = {
+        3741: {"page_title": "Ex-condamné", "page_description": "ActuTv09Ex-condamné repasse la"},
+        3800: {"page_title": "Article sain", "page_description": "Une description complète et saine qui se termine proprement."},
+    }
+    written = {}
+
+    class Resp:
+        def __init__(self, code, payload):
+            self.status_code = code
+            self._p = payload
+
+        def json(self):
+            return self._p
+
+    def fake_get(url, params=None, **kwargs):
+        if "seo-settings" in url:
+            return Resp(200, {"data": metas[params["post_id"]]})
+        return Resp(200, posts)
+
+    def fake_write(post_id, seo_title, meta_description, focus_keyword=""):
+        written[post_id] = meta_description
+        return True
+
+    monkeypatch.setattr(bot.requests, "get", fake_get)
+    monkeypatch.setattr(bot, "write_surerank_meta", fake_write)
+    assert bot.backfill_metas() == 1
+    assert 3741 in written and 3800 not in written
+    assert len(written[3741]) <= bot.MAX_META_LEN
+    assert not bot._meta_description_defectueuse(written[3741])
