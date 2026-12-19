@@ -1114,6 +1114,7 @@ def rewrite_article_seo(
       2. Une synthèse <h2>L'essentiel à retenir</h2> suivie d'une liste <ul> de 3 à 4 points clés complets et informatifs.
       3. Au moins trois sous-titres <h2> rédigés comme de vrais titres de section (jamais de simples mots-clés), suivis de paragraphes <p> aérés et complets (sans attributs style inline).
     - MOTS-CLÉS SEO : Fournis 4 à 5 expressions courtes et naturelles ("mots_cles_seo"), le premier étant le mot-clé principal (2 à 4 mots ciblés).
+    - PHOTO : Fournis 3 requêtes photo en anglais ("mots_cles_photo") décrivant des scènes concrètes et photographiables liées au sujet (objets, lieux, actions, animaux). INTERDIT : nom de personne, nom de commune, portrait de personne identifiable, concepts abstraits ("justice", "solidarité"). Exemple pour un secours en montagne : ["mountain rescue helicopter", "firefighters rope rescue", "pyrenees mountain village"].
     - LONGUEUR : Rédige un article développé et substantiel d'environ 550 à 750 mots utiles (minimum {MIN_ARTICLE_WORDS} mots).
 
     {linking_instructions}
@@ -1124,7 +1125,7 @@ def rewrite_article_seo(
       "meta_description": "Méta-description naturelle de 135 à 155 caractères",
       "mots_cles_seo": {keywords_example},
       "contenu_html": "Corps complet de l'article en HTML propre",
-      "mot_cle_photo": "2 mots-clés simples en anglais pour Unsplash",
+      "mots_cles_photo": ["requête photo anglaise concrète 1", "requête photo anglaise concrète 2", "requête photo anglaise concrète 3"],
       {category_instruction}
     """
 
@@ -1187,9 +1188,16 @@ def rewrite_article_seo(
     article["slug_url"] = slug_url
     article["meta_description"] = meta_desc
     article["contenu_html"] = f"{body_html}\n{schema_script}"
-    article["mot_cle_photo"] = str(
-        article.get("mot_cle_photo") or ("world news diplomacy" if is_world else "pyrenees landscape")
-    ).strip()
+    photo_queries = _clean_photo_queries(article.get("mots_cles_photo"))
+    if not photo_queries:
+        legacy = str(article.get("mot_cle_photo") or "").strip()
+        photo_queries = [legacy] if legacy else []
+    if not photo_queries:
+        photo_queries = _english_queries_for(f"{title} {summary}", is_world=is_world)
+    if not photo_queries:
+        photo_queries = ["world news diplomacy"] if is_world else ["pyrenees landscape"]
+    article["mots_cles_photo"] = photo_queries
+    article["mot_cle_photo"] = photo_queries[0]
     article["nom_categorie"] = cat_name
     article["mots_cles_seo"] = tags
     article["focus_keyword"] = focus_keyword
@@ -1249,15 +1257,32 @@ def _used_unsplash_ids() -> set[str]:
     return _USED_UNSPLASH_IDS
 
 
-def _pick_unused_photo(results: list[dict], keyword: str, context: str, used_ids: set[str]) -> dict | None:
+def _pick_unused_photo(
+    results: list[dict],
+    keyword: str,
+    context: str,
+    used_ids: set[str],
+    min_score: int = 3,
+) -> dict | None:
+    """Meilleure photo inutilisée atteignant le seuil de pertinence.
+
+    Avant : aucun seuil — un score de 0 (aucun mot de la requête dans la
+    photo) était accepté, d'où les images hors sujet. Les portraits de
+    stock sont exclus sauf si la requête les demande explicitement."""
     scored = sorted(
         results,
         key=lambda p: _score_unsplash_photo(p, keyword, context),
         reverse=True,
     )
+    wants_portrait = "portrait" in normalize_text(keyword)
     for photo in scored:
-        if str(photo.get("id") or "") not in used_ids:
-            return photo
+        if str(photo.get("id") or "") in used_ids:
+            continue
+        if not wants_portrait and _is_portrait_photo(photo):
+            continue
+        if _score_unsplash_photo(photo, keyword, context) < min_score:
+            continue
+        return photo
     return None
 
 
@@ -1304,8 +1329,12 @@ def backfill_duplicate_images(max_replace: int = 3) -> int:
             continue
         title = str((post.get("title") or {}).get("rendered") or "")
         alt = str(media.get("alt_text") or title)
-        keyword = alt.split("—")[0].strip() or title
-        new_id, _ = upload_unsplash_image(keyword, alt)
+        # Ré-illustrer avec des requêtes anglaises (l'alt est en français,
+        # l'index Unsplash est en anglais) : requête stockée si présente,
+        # sinon traduction du sujet via le dictionnaire FR→EN.
+        stored = re.search(r"photo_query:([a-z0-9 ]+)", str((media.get("description") or {}).get("rendered") or ""))
+        queries = [stored.group(1).strip()] if stored else _english_queries_for(f"{title} {alt}")
+        new_id, _ = upload_unsplash_image(queries or alt, alt)
         if new_id:
             try:
                 upd = requests.post(
@@ -1349,6 +1378,111 @@ def unsplash_quota_line() -> str:
         line += " — ⚠️ marge faible"
     return line
 
+# --- Pertinence des images v2 (19/12/2026) ---------------------------------
+# Constat du 19/12 (articles du 18/12 relus un par un) : une colline verte
+# illustrait la corrida de Palavas, un élagueur le secours des pompiers, un
+# pré en brume le maire du Barcarès, et des portraits de stock (femme âgée
+# souriante, homme barbu) des articles sur des personnes réelles. Causes :
+# une seule requête anglaise de 2 mots, aucun seuil de pertinence (un score
+# de 0 était accepté), aucun filtre anti-portrait, et le rattrapage des
+# doublons recherchait en français. Correctifs : 3 requêtes anglaises
+# concrètes, seuil de pertinence, exclusion des portraits, requêtes de
+# secours traduites pour le rattrapage.
+
+_FR_EN_PHOTO_QUERIES = [
+    (("pompiers", "secours", "sauvetage", "tyrolienne"), "firefighters rescue"),
+    (("incendie", "feu de foret", "flammes"), "firefighters fire"),
+    (("gendarmerie", "gendarmes"), "french gendarmerie police"),
+    (("police", "policiers", "interpellation"), "police france street"),
+    (("corrida", "taureau", "arenes"), "bullfighting arena"),
+    (("maire", "mairie", "conseil municipal"), "town hall france"),
+    (("sanglier",), "wild boar forest"),
+    (("ours",), "brown bear pyrenees"),
+    (("tracteur", "agriculteurs", "blocage"), "tractor protest farmers"),
+    (("accident", "collision", "sortie de route", "ravin"), "car accident road rescue"),
+    (("cambriolage", "vol", "braquage"), "shop burglary police"),
+    (("tribunal", "proces", "condamne", "justice"), "courthouse france"),
+    (("hopital", "urgences", "arret cardiaque"), "hospital emergency ambulance"),
+    (("neige", "verglas"), "snow pyrenees village"),
+    (("inondation", "crue"), "flood river france"),
+    (("disparu", "disparition", "recherches"), "mountain search rescue"),
+    (("hommage", "deces", "disparition de", "mort de"), "candle memorial flowers"),
+    (("concert", "musique", "chanteur", "chanteuse"), "concert stage microphone"),
+    (("marche", "foire"), "french village market"),
+    (("ecole", "eleves", "college", "lycee"), "school children france"),
+    (("election", "vote", "scrutin"), "voting ballot france"),
+    (("animaux", "refuge", "chien", "chat"), "animal shelter dog"),
+    (("collecte", "solidaire", "aide alimentaire", "banque alimentaire"), "food bank volunteers"),
+    (("usine", "industriel", "industrie"), "factory industry france"),
+    (("arme", "armes"), "police weapon control"),
+    (("ukraine",), "ukraine flag europe"),
+    (("manifestation", "greve"), "protest demonstration france"),
+    (("train", "gare", "sncf"), "train station france"),
+    (("ski", "station de ski"), "ski resort pyrenees"),
+]
+
+
+def _english_queries_for(text_fr: str, is_world: bool = False) -> list[str]:
+    """Requêtes photo anglaises déduites d'un texte français (titre, résumé).
+
+    Sert quand le LLM ne fournit pas de requêtes et pour ré-illustrer les
+    articles existants (le rattrapage recherchait en français sur Unsplash,
+    dont l'index est en anglais)."""
+    norm = normalize_text(text_fr)
+    queries: list[str] = []
+    for fr_tokens, en_query in _FR_EN_PHOTO_QUERIES:
+        if any(tok in norm for tok in fr_tokens) and en_query not in queries:
+            queries.append(en_query)
+        if len(queries) >= 3:
+            break
+    return queries
+
+
+def _clean_photo_queries(raw) -> list[str]:
+    """Nettoie la liste de requêtes photo renvoyée par le LLM (max 3)."""
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    queries: list[str] = []
+    for item in raw:
+        q = re.sub(r"[^a-zA-Z0-9 ]+", " ", str(item or "")).strip().lower()
+        q = re.sub(r"\s+", " ", q)
+        if len(q) >= 4 and q not in queries:
+            queries.append(q)
+        if len(queries) >= 3:
+            break
+    return queries
+
+
+_PORTRAIT_MARKERS = (
+    "portrait", "headshot", "selfie", "close up of a", "close-up of a",
+    "smiling woman", "smiling man", "smiling person", "smiling girl",
+    "smiling boy", "woman smiling", "man smiling", "elderly woman",
+    "elderly man", "old woman", "old man", "bearded man", "young woman",
+    "young man", "woman portrait", "man portrait",
+)
+
+
+def _photo_text(photo: dict) -> str:
+    return normalize_text(
+        " ".join(
+            [
+                str(photo.get("alt_description") or ""),
+                str(photo.get("description") or ""),
+                " ".join(str(t.get("title") or "") for t in (photo.get("tags") or []) if isinstance(t, dict)),
+            ]
+        )
+    )
+
+
+def _is_portrait_photo(photo: dict) -> bool:
+    """Portrait de stock : à exclure des illustrations d'actualité, car il
+    laisse croire qu'il montre la personne réelle de l'article."""
+    text = _photo_text(photo)
+    return any(marker in text for marker in _PORTRAIT_MARKERS)
+
+
 def _score_unsplash_photo(photo: dict, keyword: str, context_text: str = "") -> int:
     """Pertinence d'une photo Unsplash pour l'article.
 
@@ -1383,7 +1517,7 @@ def _score_unsplash_photo(photo: dict, keyword: str, context_text: str = "") -> 
     return score
 
 
-def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = False) -> tuple[int | None, str]:
+def upload_unsplash_image(keyword, alt_description: str, is_world: bool = False) -> tuple[int | None, str]:
     unsplash_key = request_key_from_orchestrator("unsplash", UNSPLASH_ACCESS_KEY)
     if not unsplash_key:
         return None, ""
@@ -1394,16 +1528,23 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
         if is_world
         else ["pyrenees landscape", "french countryside"]
     )
-    keywords_to_try = [kw for kw in [keyword, *fallbacks] if kw]
+    queries = _clean_photo_queries(keyword)
+    if not queries and isinstance(keyword, str) and keyword.strip():
+        queries = [keyword.strip()]
+    # (requête, seuil, est_repli) : les requêtes du sujet doivent atteindre
+    # le seuil de pertinence ; les replis paysagers sont le dernier recours
+    # (seuil 0, mais portraits toujours exclus) et sont signalés dans le log.
+    attempts = [(q, 3, False) for q in queries] + [(q, 0, True) for q in fallbacks]
 
     photo = None
-    for kw in keywords_to_try:
+    chosen_query = ""
+    for kw, min_score, is_fallback in attempts:
         try:
             res = requests.get(
                 search_url,
                 params={
                     "query": kw,
-                    "per_page": 10,
+                    "per_page": 15,
                     "orientation": "landscape",
                     "client_id": unsplash_key,
                 },
@@ -1412,17 +1553,26 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
             _note_unsplash_quota(res.headers)
             res.raise_for_status()
             results = res.json().get("results") or []
-            if results:
-                photo = _pick_unused_photo(results, kw, alt_description, _used_unsplash_ids())
-                if photo is None:
-                    print(f"    [Images] Unsplash '{kw}' : toutes les photos déjà utilisées, mot-clé suivant")
-                    continue
-                best_score = _score_unsplash_photo(photo, kw, alt_description)
+            if not results:
+                print(f"    [Images] Unsplash '{kw}' : aucun résultat, requête suivante")
+                continue
+            photo = _pick_unused_photo(
+                results, kw, alt_description, _used_unsplash_ids(), min_score=min_score
+            )
+            if photo is None:
                 print(
-                    f"    [Images] Unsplash '{kw}' : {len(results)} résultats, "
-                    f"choisie (score {best_score}) : {str(photo.get('alt_description') or '')[:80]}"
+                    f"    [Images] Unsplash '{kw}' : aucune photo pertinente et inutilisée "
+                    f"(seuil {min_score}), requête suivante"
                 )
-                break
+                continue
+            chosen_query = kw
+            best_score = _score_unsplash_photo(photo, kw, alt_description)
+            print(
+                f"    [Images] Unsplash '{kw}' : {len(results)} résultats, "
+                f"choisie (score {best_score}{', repli' if is_fallback else ''}) : "
+                f"{str(photo.get('alt_description') or '')[:80]}"
+            )
+            break
         except Exception as e:
             print(f"    [Avertissement Unsplash '{kw}'] {e}")
 
@@ -1478,12 +1628,17 @@ def upload_unsplash_image(keyword: str, alt_description: str, is_world: bool = F
                 f'target="_blank" rel="noopener">{photographer}</a> / Unsplash'
             )
             photo_id = str(photo.get("id") or "")
+            description_parts = []
+            if photo_id:
+                description_parts.append(f"unsplash_id:{photo_id}")
+            if chosen_query:
+                description_parts.append(f"photo_query:{chosen_query}")
             requests.post(
                 f"{WP_URL}/wp-json/wp/v2/media/{media_id}",
                 json={
                     "alt_text": alt_description,
                     "caption": caption,
-                    "description": f"unsplash_id:{photo_id}" if photo_id else "",
+                    "description": " ".join(description_parts),
                 },
                 auth=WP_AUTH,
                 headers=HEADERS_WP,
@@ -1683,7 +1838,7 @@ def publish_candidate(
         focus_keyword = article["focus_keyword"]
         media_alt = f"{focus_keyword} — {article['titre_seo']}"
         media_id, media_url = upload_unsplash_image(
-            article["mot_cle_photo"],
+            article.get("mots_cles_photo") or article["mot_cle_photo"],
             media_alt,
             is_world=is_world,
         )
