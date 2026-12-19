@@ -3,6 +3,7 @@
 Aucun appel réseau réel : requests est remplacé par de faux objets.
 """
 
+import os
 from datetime import datetime
 
 import bot
@@ -105,29 +106,42 @@ def test_build_surerank_meta_tronque_aux_limites():
 def test_write_surerank_meta_fusionne(monkeypatch):
     posted = {}
 
-    def fake_get(url, **kwargs):
-        return _FakeResponse(
-            200, json_data={"meta": {"_surerank_meta": {"post_no_index": "no"}}}
-        )
-
     def fake_post(url, **kwargs):
         posted.update(kwargs.get("json", {}))
-        return _FakeResponse(200, json_data={"meta": posted.get("meta", {})})
+        return _FakeResponse(200, json_data={"success": True})
+
+    def fake_get(url, **kwargs):
+        return _FakeResponse(
+            200,
+            json_data={"data": {"page_title": "Mon titre", "page_description": "Ma description"}},
+        )
 
     monkeypatch.setattr(bot.requests, "get", fake_get)
     monkeypatch.setattr(bot.requests, "post", fake_post)
     assert bot.write_surerank_meta(42, "Mon titre", "Ma description") is True
-    written = posted["meta"]["_surerank_meta"]
-    # Les réglages SureRank existants sont conservés, les nôtres ajoutés.
-    assert written["post_no_index"] == "no"
-    assert written["page_title"] == "Mon titre"
-    assert written["page_description"] == "Ma description"
+    # Route officielle : post_id + metaData, confirmation par relecture.
+    assert posted["post_id"] == 42
+    assert posted["metaData"]["page_title"] == "Mon titre"
+    assert posted["metaData"]["page_description"] == "Ma description"
 
 
 def test_write_surerank_meta_refusee_ne_bloque_pas(monkeypatch):
     monkeypatch.setattr(bot.requests, "get", lambda *a, **k: _FakeResponse(200, json_data={"meta": {}}))
     monkeypatch.setattr(bot.requests, "post", lambda *a, **k: _FakeResponse(400))
     assert bot.write_surerank_meta(42, "Mon titre", "Ma description") is False
+
+
+def test_detecteur_juge_contre_le_sujet_pas_la_requete_stockee():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "bot.py"), encoding="utf-8").read()
+    bloc = src[src.index("def backfill_offtopic_images"):src.index("_UNSPLASH_QUOTA =")]
+    assert "_english_queries_for" in bloc
+    assert "photo_query:" not in bloc
+
+
+def test_groq_budget_sortie():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "bot.py"), encoding="utf-8").read()
+    assert '"max_tokens"] = 8192' in src
+    assert '"reasoning_effort"] = "low"' in src
 
 
 # ------------------------------------------------------------- API WordPress
