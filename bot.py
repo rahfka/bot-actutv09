@@ -772,6 +772,10 @@ def call_llm_json(prompt: str) -> str:
                 "url": "https://api.groq.com/openai/v1/chat/completions",
                 "api_key": groq_key,
                 "model": groq_model,
+                # gpt-oss rejette response_format json_object (400 constaté
+                # sur AutoDetails le 17/12/2026, revu ici le 19/12) :
+                # l'extraction JSON sait lire le JSON libre.
+                "json_mode": False,
             })
 
     if not providers:
@@ -791,9 +795,10 @@ def call_llm_json(prompt: str) -> str:
                 payload = {
                     "model": provider["model"],
                     "messages": [{"role": "user", "content": prompt}],
-                    "response_format": {"type": "json_object"},
                     "temperature": 0.45,
                 }
+                if provider.get("json_mode", True):
+                    payload["response_format"] = {"type": "json_object"}
                 response = requests.post(
                     provider["url"],
                     headers=headers,
@@ -802,7 +807,12 @@ def call_llm_json(prompt: str) -> str:
                     # 35 s était trop court sur les longs prompts.
                     timeout=60,
                 )
-                response.raise_for_status()
+                if response.status_code >= 400:
+                    # Corps d'erreur journalisé (tronqué) : un 400 sans
+                    # détail est indiagnosticable depuis les logs Actions.
+                    raise RuntimeError(
+                        f"HTTP {response.status_code} {provider['name']} : {response.text[:300]}"
+                    )
                 data = response.json()
                 choices = data.get("choices") or []
                 if not choices:
