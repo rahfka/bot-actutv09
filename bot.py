@@ -1195,7 +1195,7 @@ def rewrite_article_seo(
     if not photo_queries:
         photo_queries = _english_queries_for(f"{title} {summary}", is_world=is_world)
     if not photo_queries:
-        photo_queries = ["world news diplomacy"] if is_world else ["pyrenees landscape"]
+        photo_queries = ["world news diplomacy"] if is_world else ["french village street", "pyrenees village"]
     article["mots_cles_photo"] = photo_queries
     article["mot_cle_photo"] = photo_queries[0]
     article["nom_categorie"] = cat_name
@@ -1492,7 +1492,7 @@ def unsplash_quota_line() -> str:
 
 _FR_EN_PHOTO_QUERIES = [
     (("pompiers", "secours", "sauvetage", "tyrolienne"), "firefighters rescue"),
-    (("incendie", "feu de foret", "flammes"), "firefighters fire"),
+    (("incendie", "feu", "flammes", "compteur", "cheminee"), "house fire firefighters"),
     (("gendarmerie", "gendarmes"), "french gendarmerie police"),
     (("police", "policiers", "interpellation"), "police france street"),
     (("corrida", "taureau", "arenes"), "bullfighting arena"),
@@ -1503,11 +1503,11 @@ _FR_EN_PHOTO_QUERIES = [
     (("accident", "collision", "sortie de route", "ravin"), "car accident road rescue"),
     (("cambriolage", "vol", "braquage"), "shop burglary police"),
     (("tribunal", "proces", "condamne", "justice"), "courthouse france"),
-    (("hopital", "urgences", "arret cardiaque"), "hospital emergency ambulance"),
+    (("hopital", "hospitalise", "hospitalisee", "blesse", "blesses", "urgences", "arret cardiaque"), "hospital emergency ambulance"),
     (("neige", "verglas"), "snow pyrenees village"),
     (("inondation", "crue"), "flood river france"),
-    (("disparu", "disparition", "recherches"), "mountain search rescue"),
-    (("hommage", "deces", "disparition de", "mort de"), "candle memorial flowers"),
+    (("hommage", "deces", "disparition de", "mort de", "funerailles", "enterrement"), "candle memorial flowers"),
+    (("disparu", "disparue", "introuvable", "recherches"), "mountain search rescue"),
     (("concert", "musique", "chanteur", "chanteuse"), "concert stage microphone"),
     (("marche", "foire"), "french village market"),
     (("ecole", "eleves", "college", "lycee"), "school children france"),
