@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import html as _html
 import json
 import os
 import re
@@ -12,11 +13,11 @@ import requests
 
 PARIS_TZ = ZoneInfo("Europe/Paris")
 
-WP_URL = os.environ["WP_URL"].rstrip("/")
-WP_USER = os.environ["WP_USER"]
-WP_APP_PASS = os.environ["WP_APP_PASS"]
-OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+WP_URL = os.environ["WP_URL"].strip().rstrip("/")
+WP_USER = os.environ["WP_USER"].strip()
+WP_APP_PASS = os.environ["WP_APP_PASS"].strip()
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip().strip()
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip().strip()
 UNSPLASH_ACCESS_KEY = os.environ.get("UNSPLASH_ACCESS_KEY", "").strip()
 INDEXNOW_KEY = os.environ.get("INDEXNOW_KEY", "").strip()
 INDEXNOW_KEY_LOCATION = os.environ.get("INDEXNOW_KEY_LOCATION", "").strip()
@@ -26,7 +27,7 @@ FORCED_SLOT = os.environ.get("FORCED_SLOT", "auto").strip().lower()
 BRAINBOT_URL = os.environ.get("BRAINBOT_URL", "").strip().rstrip("/")
 BRAINBOT_REPORT_PATH = os.environ.get("BRAINBOT_REPORT_PATH", "/api/report").strip()
 BRAINBOT_BOT_KEY = os.environ.get("BRAINBOT_BOT_KEY", "actu").strip()
-ORCHESTRATOR_SECRET = os.environ.get("ORCHESTRATOR_SECRET", "").strip()
+ORCHESTRATOR_SECRET = os.environ.get("ORCHESTRATOR_SECRET", "").strip().strip()
 BOT_NAME = os.environ.get("BOT_NAME", "bot-actutv09").strip()
 
 WP_AUTH = (WP_USER, WP_APP_PASS)
@@ -294,14 +295,13 @@ def build_surerank_meta(seo_title: str, meta_description: str) -> dict:
     }
 
 
-def write_surerank_meta(post_id: int, seo_title: str, meta_description: str) -> bool:
-    """Écrit les champs SureRank de l'article via l'API REST, en fusionnant.
+def _surerank_route() -> str:
+    return f"{WP_URL}/wp-json/surerank/v1/post/seo-settings"
 
-    Lit l'éventuel _surerank_meta existant pour ne pas écraser d'autres
-    réglages SureRank, puis écrit page_title / page_description. Renvoie
-    True si l'écriture a été acceptée ; False (sans bloquer la publication)
-    si la meta n'est pas exposée via REST sur ce site.
-    """
+
+def _write_surerank_meta_legacy(post_id: int, seo_title: str, meta_description: str) -> bool:
+    """Ancien chemin (meta _surerank_meta via wp/v2) : repli si la route
+    SureRank officielle est absente (plugin ancien ou non installé)."""
     try:
         current: dict = {}
         res = requests.get(
@@ -326,9 +326,77 @@ def write_surerank_meta(post_id: int, seo_title: str, meta_description: str) -> 
         if res.status_code == 200:
             written = res.json().get("meta", {}).get("_surerank_meta", {})
             ok = isinstance(written, dict) and written.get("page_title") == merged["page_title"]
-            print(f"    [SureRank] Meta SEO {'écrite' if ok else 'non confirmée'} pour l'article {post_id}.")
+            print(f"    [SureRank] Meta SEO {'écrite (ancien chemin)' if ok else 'non confirmée'} pour l'article {post_id}.")
             return ok
         print(f"    [SureRank] Écriture meta refusée ({res.status_code}) pour l'article {post_id}.")
+    except Exception as e:
+        print(f"    [SureRank] Erreur écriture meta article {post_id} : {e}")
+    return False
+
+
+def write_surerank_meta(
+    post_id: int,
+    seo_title: str,
+    meta_description: str,
+    focus_keyword: str = "",
+) -> bool:
+    """Écrit titre/description SEO via la route officielle SureRank.
+
+    La meta _surerank_meta n'est pas exposée en écriture par wp/v2 : l'ancien
+    chemin répondait 200 sans rien persister (« non confirmée » sur les
+    articles du 19/12/2026, description régénérée par le gabarit global qui
+    colle le nom du site). La route /surerank/v1/post/seo-settings (POST
+    {post_id, metaData}) est le chemin du plugin ; la confirmation se fait
+    par relecture GET de la même route. Repli sur l'ancien chemin si la
+    route est absente (404). Ne bloque jamais la publication.
+    """
+    meta_data = build_surerank_meta(seo_title, meta_description)
+    if focus_keyword:
+        meta_data["focus_keyword"] = focus_keyword
+    try:
+        res = requests.post(
+            _surerank_route(),
+            json={"post_id": post_id, "metaData": meta_data},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=20,
+        )
+        if res.status_code == 404:
+            return _write_surerank_meta_legacy(post_id, seo_title, meta_description)
+        if res.status_code != 200:
+            print(f"    [SureRank] Route officielle refusée ({res.status_code}) pour l'article {post_id}, repli ancien chemin.")
+            return _write_surerank_meta_legacy(post_id, seo_title, meta_description)
+        try:
+            body = res.json()
+        except Exception:
+            body = {}
+        if isinstance(body, dict) and body.get("success") is False:
+            print(f"    [SureRank] Écriture refusée pour l'article {post_id} : {str(body.get('message') or body)[:160]}")
+            return _write_surerank_meta_legacy(post_id, seo_title, meta_description)
+        check = requests.get(
+            _surerank_route(),
+            params={"post_id": post_id, "post_type": "post"},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=15,
+        )
+        if check.status_code == 200:
+            data = (check.json().get("data") or {}) if isinstance(check.json(), dict) else {}
+
+            def _norm(value: str) -> str:
+                return re.sub(r"\s+", " ", _html.unescape(str(value or ""))).strip()
+
+            ok = (
+                _norm(data.get("page_title")) == _norm(meta_data["page_title"])
+                and _norm(data.get("page_description")) == _norm(meta_data["page_description"])
+            )
+            print(
+                f"    [SureRank] Meta SEO {'écrite et relue' if ok else 'écrite mais relecture différente'} "
+                f"pour l'article {post_id}."
+            )
+            return ok
+        print(f"    [SureRank] Écriture acceptée, relecture impossible ({check.status_code}) pour l'article {post_id}.")
+        return False
     except Exception as e:
         print(f"    [SureRank] Erreur écriture meta article {post_id} : {e}")
     return False
@@ -688,7 +756,11 @@ def call_llm_json(prompt: str) -> str:
             "model": "openrouter/free",
         })
     if groq_key:
-        for groq_model in ("llama-3.1-8b-instant", "openai/gpt-oss-120b", "llama-3.3-70b-versatile"):
+        # llama-3.1-8b-instant et llama-3.3-70b-versatile ont été retirés
+        # du free tier Groq le 16/08/2026 (404 model_not_found constaté le
+        # 19/12/2026) : remplacements officiels gpt-oss-20b (rapide) et
+        # gpt-oss-120b (qualité).
+        for groq_model in ("openai/gpt-oss-20b", "openai/gpt-oss-120b"):
             providers.append({
                 "name": f"Groq ({groq_model})",
                 "url": "https://api.groq.com/openai/v1/chat/completions",
@@ -701,35 +773,41 @@ def call_llm_json(prompt: str) -> str:
 
     last_error = None
     for provider in providers:
-        try:
-            headers = {
-                "Authorization": f"Bearer {provider['api_key']}",
-                "Content-Type": "application/json",
-            }
-            payload = {
-                "model": provider["model"],
-                "messages": [{"role": "user", "content": prompt}],
-                "response_format": {"type": "json_object"},
-                "temperature": 0.45,
-            }
-            response = requests.post(
-                provider["url"],
-                headers=headers,
-                json=payload,
-                timeout=35,
-            )
-            response.raise_for_status()
-            data = response.json()
-            choices = data.get("choices") or []
-            if not choices:
-                raise ValueError(f"Réponse {provider['name']} sans choix : {data}")
-            content = choices[0].get("message", {}).get("content", "")
-            if content:
-                return content
-            raise ValueError(f"Réponse {provider['name']} vide.")
-        except Exception as exc:
-            last_error = exc
-            print(f"    [Avertissement LLM {provider['name']}] Échec : {exc}")
+        # Un retry sur erreur transitoire (429/5xx/timeout/réponse vide) :
+        # un hoquet d'un fournisseur ne doit pas coûter l'article quand le
+        # suivant est lui aussi momentanément indisponible.
+        for attempt in (1, 2):
+            try:
+                headers = {
+                    "Authorization": f"Bearer {provider['api_key']}",
+                    "Content-Type": "application/json",
+                }
+                payload = {
+                    "model": provider["model"],
+                    "messages": [{"role": "user", "content": prompt}],
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.45,
+                }
+                response = requests.post(
+                    provider["url"],
+                    headers=headers,
+                    json=payload,
+                    # Les modèles gpt-oss raisonnent avant de répondre :
+                    # 35 s était trop court sur les longs prompts.
+                    timeout=60,
+                )
+                response.raise_for_status()
+                data = response.json()
+                choices = data.get("choices") or []
+                if not choices:
+                    raise ValueError(f"Réponse {provider['name']} sans choix : {data}")
+                content = choices[0].get("message", {}).get("content", "")
+                if content:
+                    return content
+                raise ValueError(f"Réponse {provider['name']} vide.")
+            except Exception as exc:
+                last_error = exc
+                print(f"    [Avertissement LLM {provider['name']}] Échec (tentative {attempt}/2) : {exc}")
 
     raise RuntimeError(f"Tous les fournisseurs LLM ont échoué : {last_error}")
 
@@ -2007,7 +2085,7 @@ def publish_candidate(
                 f"Article publié dans '{cat_name}' : {final_title} -> {post_url}"
             )
             if post_id:
-                write_surerank_meta(post_id, final_title, article["meta_description"])
+                write_surerank_meta(post_id, final_title, article["meta_description"], focus_keyword)
             indexed_ok, indexnow_status = notify_indexnow(post_url)
             return final_title, cat_name, indexed_ok, indexnow_status
 
