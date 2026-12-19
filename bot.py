@@ -799,6 +799,11 @@ def call_llm_json(prompt: str) -> str:
                 }
                 if provider.get("json_mode", True):
                     payload["response_format"] = {"type": "json_object"}
+                else:
+                    # gpt-oss raisonne avant de répondre : sans budget
+                    # explicite, le JSON arrive tronqué (constaté 19/12).
+                    payload["max_tokens"] = 8192
+                    payload["reasoning_effort"] = "low"
                 response = requests.post(
                     provider["url"],
                     headers=headers,
@@ -1423,11 +1428,11 @@ def backfill_duplicate_images(max_replace: int = 3) -> int:
             continue
         title = str((post.get("title") or {}).get("rendered") or "")
         alt = str(media.get("alt_text") or title)
-        # Ré-illustrer avec des requêtes anglaises (l'alt est en français,
-        # l'index Unsplash est en anglais) : requête stockée si présente,
-        # sinon traduction du sujet via le dictionnaire FR→EN.
-        stored = re.search(r"photo_query:([a-z0-9 ]+)", str((media.get("description") or {}).get("rendered") or ""))
-        queries = [stored.group(1).strip()] if stored else _english_queries_for(f"{title} {alt}")
+        # Ré-illustrer avec des requêtes anglaises déduites du sujet
+        # (l'alt est en français, l'index Unsplash est en anglais). La
+        # requête stockée n'est pas réutilisée : elle peut être la cause
+        # du hors-sujet (voir backfill_offtopic_images).
+        queries = _english_queries_for(f"{title} {alt}")
         new_id, _ = upload_unsplash_image(queries or alt, alt)
         if new_id:
             try:
@@ -1513,11 +1518,11 @@ def backfill_offtopic_images(max_replace: int = 3) -> int:
             continue
         title = str((post.get("title") or {}).get("rendered") or "")
         alt = str(media.get("alt_text") or title)
-        stored = re.search(
-            r"photo_query:([a-z0-9 ]+)",
-            str((media.get("description") or {}).get("rendered") or ""),
-        )
-        queries = [stored.group(1).strip()] if stored else _english_queries_for(f"{title} {alt}")
+        # Juger contre le sujet de l'article, JAMAIS contre la requête
+        # stockée : c'est elle qui a produit l'image suspecte, la noter
+        # contre elle-même la valide toujours (hélicoptère de secours
+        # noté 9 contre « mountain search rescue » le 19/12/2026).
+        queries = _english_queries_for(f"{title} {alt}")
         photo = _fetch_unsplash_photo(uid, unsplash_key)
         if photo is None:
             continue
