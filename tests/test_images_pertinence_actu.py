@@ -68,3 +68,16 @@ def test_detecteur_hors_sujet():
     assert bot._photo_offtopic(portrait, ["mountain search rescue"], "Femme retrouvée") is True
     # Sans requête déductible, on ne juge pas une photo non-portrait.
     assert bot._photo_offtopic(colline, [], "Météo douce") is False
+
+
+def test_requetes_dictionnaire_cas_du_19_decembre():
+    # « Disparition de… » = décès/hommage, pas une recherche de personne disparue.
+    sheller = bot._english_queries_for("Disparition de William Sheller : Pascal Obispo se confie")
+    assert sheller and sheller[0] == "candle memorial flowers"
+    assert "mountain search rescue" not in sheller
+    # Feu de compteur : « feu » et « hospitalisé » doivent produire des requêtes.
+    ales = bot._english_queries_for("Alès homme hospitalisé après un feu de compteur électrique")
+    assert ales and ales[0] == "house fire firefighters"
+    # Une vraie disparition reste une recherche.
+    randonneur = bot._english_queries_for("Un randonneur disparu en montagne, recherches en cours")
+    assert "mountain search rescue" in randonneur
