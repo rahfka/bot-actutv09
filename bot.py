@@ -412,13 +412,16 @@ def check_wp_api_health() -> tuple[bool, str]:
 
     Réessais : les runners GitHub subissent des timeouts de connexion
     transitoires vers l'hébergement (prouvé le 20/12 : run de 13:00 annulé
-    sur ConnectTimeout alors que le site répondait). 4 tentatives avec
-    attentes progressives 5/10/20 s sur les erreurs réseau et les 5xx ;
-    les 4xx sont définitifs, sans réessai.
+    sur ConnectTimeout alors que le site répondait). 7 tentatives avec
+    attentes progressives 5/10/20/40/80/120 s sur les erreurs réseau et
+    les 5xx (fenêtre ~6 min : le 20/12 à 15:00, les 4 tentatives de la
+    première version ont toutes échoué sur AutoDetails, l'hébergement
+    étant resté injoignable depuis GitHub plus de 75 s) ; les 4xx sont
+    définitifs, sans réessai.
     """
-    delais = (5, 10, 20)
+    delais = (5, 10, 20, 40, 80, 120)
     derniere_erreur = "erreur_reseau: aucune tentative"
-    for tentative in range(1, 5):
+    for tentative in range(1, 8):
         try:
             res = requests.get(f"{WP_URL}/wp-json/", headers=HEADERS_WP, timeout=15)
             if res.status_code == 200:
@@ -428,9 +431,9 @@ def check_wp_api_health() -> tuple[bool, str]:
                 return False, derniere_erreur
         except Exception as e:
             derniere_erreur = f"erreur_reseau: {e}"
-        if tentative < 4:
+        if tentative < 7:
             print(
-                f"[Santé WP] Tentative {tentative}/4 échouée ({derniere_erreur}), "
+                f"[Santé WP] Tentative {tentative}/7 échouée ({derniere_erreur}), "
                 f"réessai dans {delais[tentative - 1]} s..."
             )
             time.sleep(delais[tentative - 1])
