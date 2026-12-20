@@ -1824,6 +1824,106 @@ def backfill_categories(max_fix: int = 5) -> int:
     return fixed
 
 
+def _lien_interne_mort(url: str) -> bool:
+    """True seulement si le lien répond 404/410 de façon certaine.
+
+    Toute erreur réseau ou réponse ambiguë renvoie False : on ne
+    réécrit jamais un lien sur un doute."""
+    try:
+        res = requests.head(url, headers=HEADERS_WP, timeout=10, allow_redirects=True)
+        if res.status_code in (404, 410):
+            return True
+        if res.status_code == 405:  # HEAD refusé : confirmer en GET
+            res = requests.get(url, headers=HEADERS_WP, timeout=10, allow_redirects=True)
+            return res.status_code in (404, 410)
+        return False
+    except Exception:
+        return False
+
+
+def repair_dead_internal_links(max_fix: int = 10, scan: int = 100) -> int:
+    """Remplace les liens internes morts (articles supprimés) des
+    articles récents par un lien vers un article vivant.
+
+    Un lien interne vers une 404 dégrade le référencement de
+    l'article source et l'expérience lecteur. À chaque run, on
+    relit les `scan` derniers articles, on teste chaque lien
+    interne (404/410 certain seulement), et on remplace l'URL
+    morte par celle de l'article vivant le plus récent de la même
+    catégorie (à défaut, le plus récent tout court), texte d'ancre
+    inchangé. Borné à max_fix articles réparés par run, relecture
+    de confirmation après écriture."""
+    try:
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/posts",
+            params={"per_page": scan, "_fields": "id,link,categories,content"},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=30,
+        )
+        if res.status_code != 200:
+            return 0
+        posts = res.json()
+    except Exception as e:
+        print(f"    [Liens] Réparation impossible : {e}")
+        return 0
+    vivants = [p for p in posts if p.get("link")]
+    if not vivants:
+        return 0
+    base = WP_URL.rstrip("/")
+    fixed = 0
+    for post in posts:
+        if fixed >= max_fix:
+            break
+        post_id = post.get("id")
+        content = str((post.get("content") or {}).get("raw") or (post.get("content") or {}).get("rendered") or "")
+        if not post_id or base not in content:
+            continue
+        hrefs = set(re.findall(r'href="(' + re.escape(base) + r'[^"]*)"', content))
+        morts = [h for h in hrefs if h.rstrip("/") != base and _lien_interne_mort(h)]
+        if not morts:
+            continue
+        cats = post.get("categories") or []
+        remplacement = next(
+            (p["link"] for p in vivants if p.get("id") != post_id and set(p.get("categories") or []) & set(cats)),
+            next((p["link"] for p in vivants if p.get("id") != post_id), base + "/"),
+        )
+        nouveau = content
+        for mort in morts:
+            nouveau = nouveau.replace(f'href="{mort}"', f'href="{remplacement}"')
+        if nouveau == content:
+            continue
+        try:
+            upd = requests.post(
+                f"{WP_URL}/wp-json/wp/v2/posts/{post_id}",
+                json={"content": nouveau},
+                auth=WP_AUTH,
+                headers=HEADERS_WP,
+                timeout=30,
+            )
+            if upd.status_code not in (200, 201):
+                print(f"    [Liens] Article {post_id} : écriture refusée ({upd.status_code})")
+                continue
+            check = requests.get(
+                f"{WP_URL}/wp-json/wp/v2/posts/{post_id}",
+                params={"_fields": "content"},
+                auth=WP_AUTH,
+                headers=HEADERS_WP,
+                timeout=20,
+            )
+            relu = str(((check.json().get("content") or {}).get("raw") or "")) if check.status_code == 200 else ""
+            if any(f'href="{m}"' in relu for m in morts):
+                print(f"    [Liens] Article {post_id} : lien mort encore présent après écriture")
+                continue
+            fixed += 1
+            print(f"    [Liens] Article {post_id} : {len(morts)} lien(s) mort(s) remplacé(s) par {remplacement}")
+        except Exception as e:
+            print(f"    [Liens] Article {post_id} : {e}")
+    if fixed:
+        print(f"    [Liens] {fixed} article(s) réparé(s) ce run.")
+    return fixed
+
+
 def backfill_metas(max_fix: int = 5) -> int:
     """Réécrit les meta descriptions SureRank défectueuses des articles
     récents (collées au nom du site, tronquées, absentes).
@@ -2730,6 +2830,7 @@ def run() -> None:
     try:
         backfill_metas()
         backfill_categories()
+        repair_dead_internal_links()
     except Exception as e:
         print(f"    [SureRank] Backfill métas en échec : {e}")
 
