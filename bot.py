@@ -1687,6 +1687,111 @@ def _meta_description_defectueuse(description: str) -> bool:
     return False
 
 
+def _categorie_cible_reclassement(zone: str, categorie_actuelle: str) -> str | None:
+    """Catégorie cible d'un reclassement rétroactif, ou None si rien à faire.
+
+    - Sujet ariégeois rangé en Midi pyrénées / Société -> Ariège.
+    - Sujet explicitement hors zone rangé en rubrique locale -> Faits divers.
+    - Sujet midi rangé en Ariège -> Midi pyrénées.
+    Les Faits divers et Monde ne sont jamais déplacés (rubriques
+    thématiques assumées), et sans lieu identifiable on ne touche à rien.
+    """
+    if categorie_actuelle in ("Faits divers", "Monde"):
+        return None
+    if zone == "ariege" and categorie_actuelle in ("Midi pyrénées", "Société"):
+        return "Ariège"
+    if zone == "hors_zone" and categorie_actuelle in ("Midi pyrénées", "Société", "Ariège"):
+        return "Faits divers"
+    if zone == "midi" and categorie_actuelle == "Ariège":
+        return "Midi pyrénées"
+    return None
+
+
+def backfill_categories(max_fix: int = 5) -> int:
+    """Reclasse les articles récents mal rangés géographiquement.
+
+    La catégorie Ariège n'existe que depuis le 20/12/2026 : les sujets
+    ariégeois publiés avant dorment en Midi pyrénées / Société, et un
+    sujet hors zone (Blain) a été rangé en Midi pyrénées. À chaque run,
+    on relit les 30 derniers articles, on détecte la zone du titre +
+    extrait, et on déplace ceux dont la catégorie contredit la zone
+    (borné à max_fix par run, relecture de confirmation après écriture).
+    """
+    try:
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/posts",
+            params={"per_page": 30, "_fields": "id,title,excerpt,categories"},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=20,
+        )
+        if res.status_code != 200:
+            return 0
+        posts = res.json()
+        cat_res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/categories",
+            params={"per_page": 50, "_fields": "id,name"},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=20,
+        )
+        if cat_res.status_code != 200:
+            return 0
+        noms_par_id = {c["id"]: c["name"] for c in cat_res.json()}
+    except Exception as e:
+        print(f"    [Catégories] Reclassement impossible : {e}")
+        return 0
+    fixed = 0
+    for post in posts:
+        if fixed >= max_fix:
+            break
+        post_id = post.get("id")
+        cats = post.get("categories") or []
+        if not post_id or len(cats) != 1:
+            continue
+        actuelle = noms_par_id.get(cats[0])
+        if not actuelle:
+            continue
+        title = BeautifulSoup(
+            str((post.get("title") or {}).get("rendered") or ""), "html.parser"
+        ).get_text().strip()
+        excerpt = BeautifulSoup(
+            str((post.get("excerpt") or {}).get("rendered") or ""), "html.parser"
+        ).get_text().strip()
+        cible = _categorie_cible_reclassement(detect_zone(title, excerpt), actuelle)
+        if not cible:
+            continue
+        cible_id = get_or_create_category(cible)
+        try:
+            upd = requests.post(
+                f"{WP_URL}/wp-json/wp/v2/posts/{post_id}",
+                json={"categories": [cible_id]},
+                auth=WP_AUTH,
+                headers=HEADERS_WP,
+                timeout=20,
+            )
+            if upd.status_code != 200:
+                print(f"    [Catégories] Échec reclassement article {post_id} (HTTP {upd.status_code}).")
+                continue
+            check = requests.get(
+                f"{WP_URL}/wp-json/wp/v2/posts/{post_id}",
+                params={"_fields": "categories"},
+                auth=WP_AUTH,
+                headers=HEADERS_WP,
+                timeout=15,
+            )
+            if check.status_code == 200 and (check.json().get("categories") or []) == [cible_id]:
+                fixed += 1
+                print(f"    [Catégories] Article {post_id} reclassé {actuelle} -> {cible} : {title}")
+            else:
+                print(f"    [Catégories] Reclassement article {post_id} non confirmé à la relecture.")
+        except Exception as e:
+            print(f"    [Catégories] Erreur reclassement article {post_id} : {e}")
+    if fixed:
+        print(f"    [Catégories] {fixed} article(s) reclassé(s) ce run.")
+    return fixed
+
+
 def backfill_metas(max_fix: int = 5) -> int:
     """Réécrit les meta descriptions SureRank défectueuses des articles
     récents (collées au nom du site, tronquées, absentes).
@@ -2592,6 +2697,7 @@ def run() -> None:
     # tronquées des anciens articles, 5 max par run.
     try:
         backfill_metas()
+        backfill_categories()
     except Exception as e:
         print(f"    [SureRank] Backfill métas en échec : {e}")
 
