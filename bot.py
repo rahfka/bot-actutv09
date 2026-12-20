@@ -612,7 +612,14 @@ def format_meta_description(raw_text: str, fallback_title: str, max_len: int = M
         cleaned = f"{cleaned}{suffix}".strip() if cleaned else (
             f"Retrouvez l'essentiel sur {fallback_title} en Ariège et en Midi-Pyrénées sur Actu TV 09."
         )
-    return enforce_max_chars(cleaned, max_len)
+    result = enforce_max_chars(cleaned, max_len)
+    # enforce_max_chars retire la ponctuation finale : sans point final,
+    # _meta_description_defectueuse juge la méta défectueuse et le
+    # backfill la réécrit à chaque run sans jamais converger (CI rouge
+    # du 19/12/2026, test_backfill_metas).
+    if result and result[-1] not in ".!?":
+        result = (result[: max_len - 1].rstrip(" -–—|:;,.") + ".") if len(result) >= max_len else result + "."
+    return result
 
 
 def sanitize_tags(raw_tags: list, is_world: bool = False) -> list[str]:
@@ -1481,14 +1488,34 @@ def _fetch_unsplash_photo(photo_id: str, unsplash_key: str) -> dict | None:
     return None
 
 
+# Jetons génériques qui ne prouvent rien sur le sujet : une photo de
+# vallée pyrénéenne porte « france » dans ses tags et passait le
+# détecteur pour un article de procès (article 3797, 19/12/2026).
+_GENERIC_PHOTO_TOKENS = {
+    "france", "french", "pyrenees", "landscape", "europe", "village",
+    "city", "street", "nature", "outdoor", "travel", "people", "person",
+}
+
+
 def _photo_offtopic(photo: dict, queries: list[str], context: str = "") -> bool:
-    """Photo hors sujet : portrait de stock, ou aucun mot des requêtes
-    anglaises du sujet retrouvé dans ses métadonnées (score 0 partout).
-    Sans requête déductible, on ne juge pas."""
+    """Photo hors sujet : portrait de stock, ou aucun jeton *sujet* des
+    requêtes anglaises retrouvé dans ses métadonnées. Les jetons
+    génériques (france, pyrenees, landscape…) ne comptent pas : ils
+    valident n'importe quel paysage. Sans requête déductible, on ne
+    juge pas."""
     if _is_portrait_photo(photo):
         return True
     if not queries:
         return False
+    subject_tokens = {
+        tok
+        for q in queries
+        for tok in re.split(r"[^a-z0-9]+", normalize_text(q))
+        if len(tok) >= 3 and tok not in _GENERIC_PHOTO_TOKENS
+    }
+    if subject_tokens:
+        text = _photo_text(photo)
+        return not any(tok in text for tok in subject_tokens)
     return all(_score_unsplash_photo(photo, q, context) == 0 for q in queries)
 
 
@@ -1637,6 +1664,11 @@ def backfill_metas(max_fix: int = 5) -> int:
         ).get_text().strip()
         excerpt = str((post.get("excerpt") or {}).get("rendered") or "")
         new_desc = format_meta_description(excerpt, title)
+        if _meta_description_defectueuse(new_desc):
+            # Ne jamais écrire une méta que le détecteur jugerait encore
+            # défectueuse : le backfill doit converger, pas boucler.
+            print(f"    [SureRank] Meta de remplacement encore défectueuse, article {post_id} sauté.")
+            continue
         seo_title = str(data.get("page_title") or "").strip() or title
         if write_surerank_meta(post_id, seo_title, new_desc):
             fixed += 1
@@ -1693,7 +1725,7 @@ _FR_EN_PHOTO_QUERIES = [
     (("tracteur", "agriculteurs", "blocage"), "tractor protest farmers"),
     (("accident", "collision", "sortie de route", "ravin"), "car accident road rescue"),
     (("cambriolage", "vol", "braquage"), "shop burglary police"),
-    (("tribunal", "proces", "condamne", "justice"), "courthouse france"),
+    (("tribunal", "proces", "condamne", "justice"), "courthouse law gavel"),
     (("hopital", "hospitalise", "hospitalisee", "blesse", "blesses", "urgences", "arret cardiaque"), "hospital emergency ambulance"),
     (("neige", "verglas"), "snow pyrenees village"),
     (("inondation", "crue"), "flood river france"),
