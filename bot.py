@@ -56,6 +56,7 @@ LOCAL_DAILY_TARGET = 3
 FD_MAX_PER_RUN = 3
 
 ALLOWED_CATEGORIES = [
+    "Ariège",
     "Midi pyrénées",
     "Faits divers",
     "Société",
@@ -860,13 +861,6 @@ def call_llm_json(prompt: str) -> str:
                             f"(finish_reason=length, {len(content)} caractères) : tentative suivante."
                         )
                         raise ValueError(f"Réponse {provider['name']} tronquée (length).")
-                    # Succès journalisé avec le fournisseur : sans cette
-                    # ligne, les logs ne nomment que les échecs et le
-                    # générateur d'un article publié reste indémontrable.
-                    print(
-                        f"    [LLM] Réponse {provider['name']} reçue "
-                        f"({len(content)} caractères)."
-                    )
                     return content
                 raise ValueError(f"Réponse {provider['name']} vide.")
             except Exception as exc:
@@ -936,7 +930,55 @@ def fetch_article_context(link: str, fallback_summary: str) -> str:
         return fallback_summary
 
 
-LOCAL_CATEGORIES = ("Midi pyrénées", "Société")
+# Zone de couverture éditoriale : Ariège + Midi-Pyrénées (8 départements).
+# Un sujet explicitement situé hors de cette zone (Biarritz, Blain, Gard…)
+# est écarté des passes locales et faits divers ; sans lieu identifiable,
+# le sujet reste publiable (fait divers national sans lieu nommé).
+_ARIEGE_MARKERS = (
+    "ariege", "foix", "pamiers", "saint girons", "lavelanet", "tarascon",
+    "mirepoix", "saverdun", "mazeres", "lezat", "varilhes", "ax les thermes",
+    "vicdessos", "massat", "seix", "prat bonrepaux", "saint lizier",
+    "castillon en couserans", "ustou", "aulus", "luzenac", "tarascon sur ariege",
+)
+_MIDI_MARKERS = (
+    "midi pyrenees", "toulouse", "haute garonne", "gers", "tarn",
+    "aveyron", "hautes pyrenees", "tarbes", "lourdes", "montauban",
+    "tarn et garonne", "albi", "cahors", "rodez", "auch", "millau",
+    "villefranche de rouergue", "flagnac", "castres", "colomiers",
+    "blagnac", "muret", "figeac", "lannemezan", "bagneres de bigorre",
+    "saint gaudens", "revel", "lavaur", "gaillac", "decazeville",
+    "pyrenees", "lot", "gourdon", "souillac", "moissac", "castelsarrasin",
+)
+_HORS_ZONE_MARKERS = (
+    "biarritz", "pays basque", "bayonne", "blain", "loire atlantique",
+    "bretagne", "normandie", "alpes", "provence", "corse", "vosges",
+    "jura", "paris", "lyon", "marseille", "bordeaux", "gironde", "landes",
+    "dordogne", "gard", "herault", "aude", "lozere", "montpellier",
+    "nimes", "perpignan", "carcassonne", "beziers", "narbonne", "ales",
+    "languedoc", "roussillon", "charente", "vienne",
+    "cantal", "correze", "cevennes", "aubrac", "massif central",
+    "pau", "bearn", "pyrenees atlantiques", "agen", "lot et garonne",
+)
+
+
+def detect_zone(title: str, summary: str) -> str:
+    """Zone géographique du sujet : ariege / midi / hors_zone / inconnu."""
+    norm = re.sub(r"[^a-z0-9]+", " ", normalize_text(f"{title} {summary}")).strip()
+    padded = f" {norm} "
+    def hit(markers) -> bool:
+        return any(f" {m} " in padded or norm.startswith(m + " ") or norm.endswith(" " + m) for m in markers)
+    if hit(_ARIEGE_MARKERS):
+        return "ariege"
+    if hit(("pyrenees atlantiques", "pays basque", "biarritz", "bayonne")):
+        return "hors_zone"
+    if hit(_MIDI_MARKERS):
+        return "midi"
+    if hit(_HORS_ZONE_MARKERS):
+        return "hors_zone"
+    return "inconnu"
+
+
+LOCAL_CATEGORIES = ("Ariège", "Midi pyrénées", "Société")
 
 
 def detect_local_category(title: str, summary: str) -> str:
@@ -948,6 +990,8 @@ def detect_local_category(title: str, summary: str) -> str:
     divers (1 mot-clé suffit) et les rubriques locales restaient vides
     (17/12/2026 : 12 faits divers sur 13 articles).
     """
+    if detect_zone(title, summary) == "ariege":
+        return "Ariège"
     norm = normalize_text(f"{title} {summary}")
     if any(k in norm for k in ("societe", "education", "college", "lycee", "ecole", "sante", "hopital", "logement", "emploi", "agriculture", "culture", "festival", "sport")):
         return "Société"
@@ -962,6 +1006,8 @@ def detect_preferred_category(title: str, summary: str, is_world: bool = False) 
     fd_hits = sum(1 for kw in FAITS_DIVERS_KEYWORDS if kw in norm)
     if fd_hits >= 1:
         return "Faits divers"
+    if detect_zone(title, summary) == "ariege":
+        return "Ariège"
     if "midi pyrenees" in norm or "occitanie" in norm:
         return "Midi pyrénées"
     if any(k in norm for k in ("societe", "education", "college", "lycee", "sante", "hopital", "logement")):
@@ -1234,7 +1280,7 @@ def rewrite_article_seo(
             "explique clairement les faits, le contexte territorial précis en Ariège et en Midi-Pyrénées "
             "et les conséquences concrètes pour les habitants et acteurs locaux."
         )
-        category_instruction = '"nom_categorie": "Choisis obligatoirement parmi : Midi pyrénées, Faits divers, Société, Monde, Medias"'
+        category_instruction = '"nom_categorie": "Choisis obligatoirement parmi : Ariège, Midi pyrénées, Faits divers, Société, Monde, Medias"'
         keywords_example = '["Mot-clé principal", "Midi-Pyrénées", "Ariège", "Commune ou lieu", "Sujet précis"]'
 
     prompt = f"""
@@ -1257,7 +1303,7 @@ def rewrite_article_seo(
       3. Au moins trois sous-titres <h2> rédigés comme de vrais titres de section (jamais de simples mots-clés), suivis de paragraphes <p> aérés et complets (sans attributs style inline).
     - MOTS-CLÉS SEO : Fournis 4 à 5 expressions courtes et naturelles ("mots_cles_seo"), le premier étant le mot-clé principal (2 à 4 mots ciblés).
     - PHOTO : Fournis 3 requêtes photo en anglais ("mots_cles_photo") décrivant des scènes concrètes et photographiables liées au sujet (objets, lieux, actions, animaux). INTERDIT : nom de personne, nom de commune, portrait de personne identifiable, concepts abstraits ("justice", "solidarité"). Exemple pour un secours en montagne : ["mountain rescue helicopter", "firefighters rope rescue", "pyrenees mountain village"].
-    - LONGUEUR : Rédige un article développé et substantiel de 600 à 750 mots utiles (minimum {MIN_ARTICLE_WORDS} mots, rejet automatique en dessous). Répartition imposée : chapô de 50 à 70 mots, « L'essentiel à retenir » en 4 points développés, puis au moins 4 sections <h2> de 110 à 150 mots chacune (contexte, déroulement, réactions ou suites, conséquences pratiques), sans inventer aucun fait absent des informations fournies.
+    - LONGUEUR : Rédige un article développé et substantiel d'environ 550 à 750 mots utiles (minimum {MIN_ARTICLE_WORDS} mots).
 
     {linking_instructions}
 
@@ -1271,85 +1317,57 @@ def rewrite_article_seo(
       {category_instruction}
     """
 
-    # Génération + contrôle de longueur, avec une relance d'expansion
-    # unique si le premier texte est trop court : le 20/12/2026, les
-    # générations de secours (Groq gpt-oss-20b) sont sorties à 239–342
-    # mots et rejetées sans seconde chance (7 rejets dans la journée),
-    # alors que la seule génération ≥420 mots (511 mots, gpt-oss-120b)
-    # a publié. Une relance ciblée coûte un appel LLM de plus, seulement
-    # quand le premier texte est rejeté.
-    word_count = 0
-    for longueur_attempt in (1, 2):
-        active_prompt = prompt
-        if longueur_attempt == 2:
-            print(
-                f"    [Longueur] Article trop court ({word_count} mots < {MIN_ARTICLE_WORDS}) : "
-                "relance d'expansion unique."
-            )
-            active_prompt = prompt + (
-                f"\n\nIMPORTANT LONGUEUR : ta première version faisait {word_count} mots, "
-                f"sous le minimum de {MIN_ARTICLE_WORDS} mots, et a été rejetée. Réécris "
-                "l'article complet en visant 600 à 750 mots : chapô de 50 à 70 mots, "
-                "« L'essentiel à retenir » en 4 points développés, puis au moins 4 sections "
-                "<h2> de 110 à 150 mots chacune, en développant le contexte, le déroulement "
-                "et les conséquences sans inventer aucun fait absent des informations fournies."
-            )
-        content_str = call_llm_json(active_prompt)
-        try:
-            article = extract_json_object(content_str)
-        except ValueError:
-            print(
-                f"    [Avertissement LLM] JSON illisible ({len(content_str)} caractères) : "
-                f"{content_str[:120]!r}"
-            )
-            raise
-
-        if not article.get("titre_seo") or not article.get("contenu_html"):
-            raise ValueError("Champs obligatoires manquants ('titre_seo' ou 'contenu_html').")
-
-        seo_title = format_seo_title(str(article["titre_seo"]), TARGET_TITLE_MAX)
-        if not seo_title:
-            seo_title = format_seo_title(title, TARGET_TITLE_MAX)
-
-        if is_world:
-            cat_name = "Monde"
-        elif forced_category in ALLOWED_CATEGORIES:
-            cat_name = forced_category
-        else:
-            cat_name = str(article.get("nom_categorie") or "Midi pyrénées").strip()
-            if cat_name not in ALLOWED_CATEGORIES:
-                cat_name = "Midi pyrénées"
-
-        tags = sanitize_tags(article.get("mots_cles_seo"), is_world=is_world)
-        focus_keyword = tags[0]
-
-        slug_source = str(article.get("slug_url") or seo_title or focus_keyword)
-        slug_url = (
-            re.sub(r"[^a-z0-9-]+", "-", normalize_text(slug_source)).strip("-")[:55]
-            or ("actu-monde" if is_world else "actu-ariege")
+    content_str = call_llm_json(prompt)
+    try:
+        article = extract_json_object(content_str)
+    except ValueError:
+        print(
+            f"    [Avertissement LLM] JSON illisible ({len(content_str)} caractères) : "
+            f"{content_str[:120]!r}"
         )
+        raise
 
-        meta_desc = format_meta_description(
-            str(article.get("meta_description") or ""),
-            focus_keyword or seo_title,
-            MAX_META_LEN,
-        )
+    if not article.get("titre_seo") or not article.get("contenu_html"):
+        raise ValueError("Champs obligatoires manquants ('titre_seo' ou 'contenu_html').")
 
-        body_html = ensure_seo_structure_and_keyword(
-            str(article["contenu_html"]),
-            focus_keyword,
-            meta_desc,
-            site_url,
-            recent_posts,
-        )
-        word_count = count_html_words(body_html)
-        if word_count >= MIN_ARTICLE_WORDS:
-            break
+    seo_title = format_seo_title(str(article["titre_seo"]), TARGET_TITLE_MAX)
+    if not seo_title:
+        seo_title = format_seo_title(title, TARGET_TITLE_MAX)
+
+    if is_world:
+        cat_name = "Monde"
+    elif forced_category in ALLOWED_CATEGORIES:
+        cat_name = forced_category
+    else:
+        cat_name = str(article.get("nom_categorie") or "Midi pyrénées").strip()
+        if cat_name not in ALLOWED_CATEGORIES:
+            cat_name = "Midi pyrénées"
+
+    tags = sanitize_tags(article.get("mots_cles_seo"), is_world=is_world)
+    focus_keyword = tags[0]
+
+    slug_source = str(article.get("slug_url") or seo_title or focus_keyword)
+    slug_url = (
+        re.sub(r"[^a-z0-9-]+", "-", normalize_text(slug_source)).strip("-")[:55]
+        or ("actu-monde" if is_world else "actu-ariege")
+    )
+
+    meta_desc = format_meta_description(
+        str(article.get("meta_description") or ""),
+        focus_keyword or seo_title,
+        MAX_META_LEN,
+    )
+
+    body_html = ensure_seo_structure_and_keyword(
+        str(article["contenu_html"]),
+        focus_keyword,
+        meta_desc,
+        site_url,
+        recent_posts,
+    )
+    word_count = count_html_words(body_html)
     if word_count < MIN_ARTICLE_WORDS:
-        raise ValueError(
-            f"Article généré trop court ({word_count} mots < {MIN_ARTICLE_WORDS}) "
-            "après relance d'expansion."
-        )
+        raise ValueError(f"Article généré trop court ({word_count} mots < {MIN_ARTICLE_WORDS}).")
 
     provisional_url = f"{site_url}/{slug_url}/"
     schema_script = build_news_article_schema(
@@ -2236,6 +2254,10 @@ def collect_ranked_candidates(
 
             if importance_score < 0:
                 print(f"    [Ignoré - sujet faible (score {importance_score})] {clean_title}")
+                continue
+
+            if not is_world and detect_zone(clean_title, clean_summary) == "hors_zone":
+                print(f"    [Ignoré - hors zone de couverture] {clean_title}")
                 continue
 
             seen_norm_titles.add(norm_title)
