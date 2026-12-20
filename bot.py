@@ -1998,8 +1998,54 @@ def _title_tokens(text: str) -> set[str]:
         if not tok or tok in _TITLE_STOPWORDS:
             continue
         if len(tok) >= 3 or any(ch.isdigit() for ch in tok):
-            tokens.add(tok)
+            tokens.add(_CANONICAL_TOKENS.get(tok, tok))
     return tokens
+
+
+# Variantes morphologiques ramenées à une forme canonique : « neige » et
+# « neigeux » désignent le même événement météo mais ne se recouvraient
+# pas (triplé neige du 19/12/2026 : articles 3809, 3841, 3849).
+_CANONICAL_TOKENS = {
+    "neigeux": "neige", "neigeuses": "neige", "enneigement": "neige",
+    "neiges": "neige",
+    "orageux": "orages", "orage": "orages", "pluvieux": "pluie",
+    "pluies": "pluie", "vigilances": "vigilance", "vents": "vent",
+    "tempete": "vent", "rafales": "vent", "inondations": "inondation",
+    "crues": "crue", "incendies": "incendie", "feux": "incendie",
+    "gels": "gel", "brouillards": "brouillard",
+}
+
+# Famille météo : un même épisode de vigilance se décline en plusieurs
+# titres (« vigilance jaune neige-verglas », « épisode neigeux
+# annoncé ») qui ne partagent qu'un jeton météo et le lieu.
+_METEO_TOKENS = {
+    "vigilance", "neige", "verglas", "vent", "orages", "pluie",
+    "inondation", "crue", "canicule", "gel", "brouillard", "secheresse",
+}
+_LEVEL_TOKENS = {"jaune", "orange", "rouge"}
+_PLACE_TOKENS = {
+    "ariege", "pyrenees", "bearn", "midi", "toulouse", "foix", "pamiers",
+    "alpes", "bretagne", "normandie", "provence", "corse", "vosges",
+    "jura", "massif", "central", "cevennes", "aubrac",
+    "lavelanet", "tarascon", "saint", "girons", "ax", "thermes", "aude",
+    "garonne", "gers", "lot", "tarn", "aveyron", "lozere", "herault",
+    "gard", "cantal", "correze", "dordogne", "landais", "landes",
+    "gironde", "charente", "vienne", "haute", "hautes",
+}
+# Zone de couverture du site (Ariège / Midi-Pyrénées / Occitanie) : un
+# épisode météo hors de cette zone n'est pas le même événement.
+_COVERAGE_PLACE_TOKENS = _PLACE_TOKENS - {
+    "alpes", "bretagne", "normandie", "provence", "corse", "vosges",
+    "jura", "massif", "central", "cevennes", "aubrac",
+}
+
+
+def _raw_tokens(text: str) -> set[str]:
+    return {
+        _CANONICAL_TOKENS.get(tok, tok)
+        for tok in re.split(r"[^a-z0-9]+", normalize_text(text))
+        if tok
+    }
 
 
 def is_already_published(clean_title: str, existing_titles: list[str]) -> bool:
@@ -2050,6 +2096,37 @@ def is_already_published(clean_title: str, existing_titles: list[str]) -> bool:
                 and rare_shared
                 and len(shared) / min(len(tokens), len(existing_tokens)) >= 0.34
             ):
+                return True
+    # Famille météo : un même épisode de vigilance produit plusieurs
+    # titres qui ne partagent qu'un jeton météo et le lieu ou le niveau
+    # d'alerte (triplé du 19/12/2026 : vigilance vent Béarn, vigilance
+    # neige-verglas, épisode neigeux Pyrénées). Un jeton météo partagé
+    # corroboré par le lieu ou le niveau = même épisode.
+    raw_new = _raw_tokens(clean_title)
+    meteo_new = raw_new & _METEO_TOKENS
+    if meteo_new:
+        for existing in existing_titles:
+            raw_old = _raw_tokens(existing)
+            shared_meteo = meteo_new & raw_old & _METEO_TOKENS
+            if not shared_meteo:
+                continue
+            corroborated = (raw_new & raw_old & _LEVEL_TOKENS) or (
+                raw_new & raw_old & _PLACE_TOKENS
+            )
+            if not corroborated:
+                # Phénomène partagé (neige, vent…) sans lieu contradictoire :
+                # « épisode neigeux Pyrénées » vs « vigilance neige-verglas
+                # quatre départements » (lieu absent du titre publié). Un
+                # lieu hors zone de couverture (Alpes, Bretagne…) désigne
+                # un autre épisode et ne corrobore pas.
+                phenomenon = shared_meteo - {"vigilance"}
+                places_new = raw_new & _PLACE_TOKENS
+                places_old = raw_old & _PLACE_TOKENS
+                foreign_place = places_new - _COVERAGE_PLACE_TOKENS
+                conflicting = places_new and places_old and not (places_new & places_old)
+                if phenomenon and not foreign_place and not conflicting:
+                    corroborated = True
+            if corroborated:
                 return True
     return False
 
