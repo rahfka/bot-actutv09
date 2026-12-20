@@ -701,19 +701,38 @@ def ensure_seo_structure_and_keyword(
     if kw and "<h2" not in content.lower():
         content = f"{content}\n<h2>Ce qu'il faut retenir sur {kw}</h2>\n<p>{meta_description}</p>"
 
-    if not ("<blockquote>" in content.lower() and "<em>" in content.lower()):
-        if recent_posts:
-            chosen = recent_posts[0]
-            block = (
-                f'<blockquote><em>À lire aussi : <a href="{chosen["link"]}">{chosen["title"]}</a></em></blockquote>'
-            )
-        else:
-            block = (
-                f'<blockquote><em>À lire aussi : <a href="{site_url}">Toute l\'actualité sur Actu TV 09</a></em></blockquote>'
-            )
-        content = f"{content}\n{block}".strip()
+    # Maillage interne : le bloc « À lire aussi » va au MILIEU de
+    # l'article (après le paragraphe le plus proche de la moitié),
+    # pas en fin — un lien en fin d'article est rarement lu/cliqué.
+    existing = re.search(r"<blockquote>\s*<em>\s*À lire aussi.*?</blockquote>", content, flags=re.IGNORECASE | re.DOTALL)
+    if existing:
+        block = existing.group(0)
+        content = (content[: existing.start()] + content[existing.end():]).strip()
+    elif recent_posts:
+        chosen = recent_posts[0]
+        block = (
+            f'<blockquote><em>À lire aussi : <a href="{chosen["link"]}">{chosen["title"]}</a></em></blockquote>'
+        )
+    else:
+        block = (
+            f'<blockquote><em>À lire aussi : <a href="{site_url}">Toute l\'actualité sur Actu TV 09</a></em></blockquote>'
+        )
+    content = insert_block_middle(content, block)
 
     return content
+
+
+def insert_block_middle(content: str, block: str) -> str:
+    """Insère un bloc HTML au milieu du contenu, après le paragraphe
+    le plus proche de la moitié (jamais après le dernier paragraphe
+    s'il y en a au moins 3). Sans paragraphe identifiable, le bloc
+    est ajouté à la fin."""
+    positions = [m.end() for m in re.finditer(r"</p>", content, flags=re.IGNORECASE)]
+    if len(positions) < 3:
+        return f"{content}\n{block}".strip()
+    target = len(content) // 2
+    cut = min(positions[:-1], key=lambda pos: abs(pos - target))
+    return f"{content[:cut]}\n{block}\n{content[cut:]}".strip()
 
 
 def build_news_article_schema(
@@ -1267,7 +1286,7 @@ def rewrite_article_seo(
     """
     else:
         linking_instructions = f"""
-    - MAILLAGE INTERNE EN CITATION & ITALIQUE OBLIGATOIRE : Insère un bloc de citation <blockquote><em>À lire aussi : <a href="{site_url}">Toute l'actualité sur Actu TV 09</a></em></blockquote>.
+    - MAILLAGE INTERNE EN CITATION & ITALIQUE OBLIGATOIRE : Insère, AU MILIEU de l'article (après la deuxième section, jamais en fin d'article), un bloc de citation <blockquote><em>À lire aussi : <a href="{site_url}">Toute l'actualité sur Actu TV 09</a></em></blockquote>.
     """
 
     if is_world:
