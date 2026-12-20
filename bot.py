@@ -87,6 +87,9 @@ WORLD_RSS_SOURCES = [
     "https://news.google.com/rss/headlines/section/topic/WORLD?hl=fr&gl=FR&ceid=FR:fr",
     "https://www.france24.com/fr/rss",
     "https://www.francetvinfo.fr/monde.rss",
+    "https://www.rfi.fr/fr/rss",
+    "https://www.lemonde.fr/international/rss_full.xml",
+    "https://www.courrierinternational.com/feed/all/rss.xml",
 ]
 
 FAITS_DIVERS_KEYWORDS = {
@@ -1490,6 +1493,7 @@ def _pick_unused_photo(
     context: str,
     used_ids: set[str],
     min_score: int = 3,
+    local: bool = True,
 ) -> dict | None:
     """Meilleure photo inutilisée atteignant le seuil de pertinence.
 
@@ -1498,7 +1502,7 @@ def _pick_unused_photo(
     stock sont exclus sauf si la requête les demande explicitement."""
     scored = sorted(
         results,
-        key=lambda p: _score_unsplash_photo(p, keyword, context),
+        key=lambda p: _score_unsplash_photo(p, keyword, context, local=local),
         reverse=True,
     )
     wants_portrait = "portrait" in normalize_text(keyword)
@@ -1507,7 +1511,7 @@ def _pick_unused_photo(
             continue
         if not wants_portrait and _is_portrait_photo(photo):
             continue
-        if _score_unsplash_photo(photo, keyword, context) < min_score:
+        if _score_unsplash_photo(photo, keyword, context, local=local) < min_score:
             continue
         return photo
     return None
@@ -1604,13 +1608,70 @@ _GENERIC_PHOTO_TOKENS = {
 }
 
 
-def _photo_offtopic(photo: dict, queries: list[str], context: str = "") -> bool:
-    """Photo hors sujet : portrait de stock, ou aucun jeton *sujet* des
-    requêtes anglaises retrouvé dans ses métadonnées. Les jetons
-    génériques (france, pyrenees, landscape…) ne comptent pas : ils
-    valident n'importe quel paysage. Sans requête déductible, on ne
-    juge pas."""
+# Marqueurs géographiques étrangers : une photo d'agriculture en Inde
+# a illustré un article aveyronnais le 20/12/2026 (« woman farmer
+# working field » → scène d'Asie du Sud). Pour un article local, une
+# photo dont les métadonnées situent la scène hors d'Europe est hors
+# sujet, même si le thème colle.
+_FOREIGN_PHOTO_MARKERS = {
+    "india", "indian", "asia", "asian", "bangladesh", "nepal", "pakistan",
+    "sri lanka", "china", "chinese", "vietnam", "thailand", "thai",
+    "indonesia", "philippines", "japan", "japanese", "korea", "africa",
+    "african", "safari", "savanna", "desert", "tropical", "rice paddy",
+    "paddy field", "sari", "middle east", "arab", "egypt", "morocco",
+    "tunisia", "algeria", "brazil", "mexico", "peru", "bolivia",
+    "australia", "outback", "usa", "america", "american", "canada",
+    "new york", "los angeles", "texas", "california",
+    # Véhicules/signalétique britanniques : une voiture de police UK a
+    # illustré un fait divers occitan le 20/12/2026.
+    "england", "scotland", "wales", "london", "british", "united kingdom",
+    "germany", "berlin", "italy", "rome", "netherlands", "amsterdam",
+}
+
+_LOCAL_OK_COUNTRIES = {"france", "spain", "espagne", "andorra", "andorre"}
+
+_EUROPEAN_COUNTRIES = {
+    "france", "spain", "espagne", "andorra", "andorre", "italy", "italie",
+    "germany", "allemagne", "belgium", "belgique", "switzerland", "suisse",
+    "portugal", "netherlands", "pays-bas", "luxembourg", "austria",
+    "autriche", "united kingdom", "ireland", "irlande", "poland", "pologne",
+    "greece", "grece", "croatia", "croatie", "slovenia", "slovenie",
+    "czechia", "tchequie", "hungary", "hongrie", "romania", "roumanie",
+    "bulgaria", "bulgarie", "denmark", "danemark", "sweden", "suede",
+    "norway", "norvege", "finland", "finlande", "iceland", "islande",
+    "estonia", "estonie", "latvia", "lettonie", "lithuania", "lituanie",
+    "slovakia", "slovaquie", "malta", "malte", "cyprus", "chypre",
+    "montenegro", "serbia", "serbie", "bosnia", "albania", "albanie",
+    "north macedonia", "macedoine", "moldova", "moldavie", "ukraine",
+    "belarus", "bielorussie", "europe",
+}
+
+
+def _photo_foreign(photo: dict) -> bool:
+    """Scène située hors d'Europe d'après les métadonnées Unsplash
+    (texte alt/tags ou champ location quand il est renseigné)."""
+    text = _photo_text(photo)
+    if any(marker in text for marker in _FOREIGN_PHOTO_MARKERS):
+        return True
+    location = photo.get("location") if isinstance(photo.get("location"), dict) else {}
+    country = normalize_text(str(location.get("country") or ""))
+    # Paysage pyrénéen espagnol/andorran acceptable ; tout autre pays
+    # connu (véhicules, signalétique, architecture différents) est
+    # étranger pour un article local français.
+    if country and country not in _LOCAL_OK_COUNTRIES:
+        return True
+    return False
+
+
+def _photo_offtopic(photo: dict, queries: list[str], context: str = "", local: bool = True) -> bool:
+    """Photo hors sujet : portrait de stock, scène hors d'Europe pour
+    un article local, ou aucun jeton *sujet* des requêtes anglaises
+    retrouvé dans ses métadonnées. Les jetons génériques (france,
+    pyrenees, landscape…) ne comptent pas : ils valident n'importe
+    quel paysage. Sans requête déductible, on ne juge pas."""
     if _is_portrait_photo(photo):
+        return True
+    if local and _photo_foreign(photo):
         return True
     if not queries:
         return False
@@ -1674,9 +1735,9 @@ def backfill_offtopic_images(max_replace: int = 3) -> int:
         photo = _fetch_unsplash_photo(uid, unsplash_key)
         if photo is None:
             continue
-        if not _photo_offtopic(photo, queries, alt):
-            continue
         is_world = "actu-monde" in str(media.get("source_url") or "")
+        if not _photo_offtopic(photo, queries, alt, local=not is_world):
+            continue
         print(
             f"    [Images] Hors sujet détecté article {post['id']} ({title[:50]}) : "
             f"« {str(photo.get('alt_description') or '')[:60]} » → ré-illustration"
@@ -2119,7 +2180,7 @@ def _is_portrait_photo(photo: dict) -> bool:
     return any(marker in text for marker in _PORTRAIT_MARKERS)
 
 
-def _score_unsplash_photo(photo: dict, keyword: str, context_text: str = "") -> int:
+def _score_unsplash_photo(photo: dict, keyword: str, context_text: str = "", local: bool = True) -> int:
     """Pertinence d'une photo Unsplash pour l'article.
 
     Avant : per_page=1, premier résultat pris aveuglément — d'où des images
@@ -2137,6 +2198,8 @@ def _score_unsplash_photo(photo: dict, keyword: str, context_text: str = "") -> 
         )
     )
     if not text:
+        return 0
+    if local and _photo_foreign(photo):
         return 0
     score = 0
     kw_tokens = [t for t in re.split(r"[^a-z0-9]+", normalize_text(keyword)) if len(t) >= 3]
@@ -2170,6 +2233,10 @@ def upload_unsplash_image(keyword, alt_description: str, is_world: bool = False,
     # (requête, seuil, est_repli) : les requêtes du sujet doivent atteindre
     # le seuil de pertinence ; les replis paysagers sont le dernier recours
     # (seuil 0, mais portraits toujours exclus) et sont signalés dans le log.
+    if not is_world:
+        # Ancrer géographiquement : « woman farmer field » seul renvoie
+        # des scènes d'Asie du Sud ; la variante « france » d'abord.
+        queries = [f"{q} france" if "france" not in q else q for q in queries] + queries
     attempts = [(q, 3, False) for q in queries]
     if allow_fallback:
         attempts += [(q, 0, True) for q in fallbacks]
@@ -2195,7 +2262,7 @@ def upload_unsplash_image(keyword, alt_description: str, is_world: bool = False,
                 print(f"    [Images] Unsplash '{kw}' : aucun résultat, requête suivante")
                 continue
             photo = _pick_unused_photo(
-                results, kw, alt_description, _used_unsplash_ids(), min_score=min_score
+                results, kw, alt_description, _used_unsplash_ids(), min_score=min_score, local=not is_world
             )
             if photo is None:
                 print(
@@ -2204,7 +2271,7 @@ def upload_unsplash_image(keyword, alt_description: str, is_world: bool = False,
                 )
                 continue
             chosen_query = kw
-            best_score = _score_unsplash_photo(photo, kw, alt_description)
+            best_score = _score_unsplash_photo(photo, kw, alt_description, local=not is_world)
             print(
                 f"    [Images] Unsplash '{kw}' : {len(results)} résultats, "
                 f"choisie (score {best_score}{', repli' if is_fallback else ''}) : "
@@ -2443,6 +2510,40 @@ def is_already_published(clean_title: str, existing_titles: list[str]) -> bool:
     return False
 
 
+# Diversité Monde : le 20/12/2026, 13 des 16 derniers articles Monde
+# parlaient de la guerre en Ukraine. Un sujet déjà présent dans au
+# moins 2 titres récents est pénalisé pour laisser la place aux
+# autres actualités mondiales ; une nouvelle majeure (cessez-le-feu,
+# sommet…) peut toujours passer grâce à son score d'importance.
+_WORLD_TOPICS = {
+    "ukraine": ("ukraine", "russie", "russe", "poutine", "zelensky", "otan", "moscou", "kiev", "donbass", "zaporijjia", "flotte fantome", "kremlin"),
+    "proche-orient": ("gaza", "israel", "hamas", "liban", "iran", "syrie", "hezbollah", "netanyahu", "palestin"),
+    "ameriques": ("trump", "etats-unis", "washington", "amerique", "bresil", "mexique", "canada", "argentine"),
+    "asie": ("chine", "japon", "inde", "taiwan", "coree", "pekin", "tokyo", "hong kong"),
+    "europe": ("union europeenne", "bruxelles", "allemagne", "espagne", "italie", "royaume-uni", "londres", "berlin", "madrid", "rome", "pologne"),
+    "afrique": ("afrique", "mali", "niger", "senegal", "maroc", "algerie", "tunisie", "egypte", "soudan", "congo"),
+    "climat-catastrophes": ("climat", "seisme", "ouragan", "inondation", "incendie", "canicule", "tempete", "volcan"),
+    "economie": ("inflation", "banque centrale", "petrole", "bourse", "croissance", "recession", "dollar", "euro"),
+}
+
+
+def _world_topic(title: str, summary: str = "") -> str | None:
+    norm = normalize_text(f"{title} {summary}")
+    for topic, markers in _WORLD_TOPICS.items():
+        if any(m in norm for m in markers):
+            return topic
+    return None
+
+
+def _world_diversity_penalty(title: str, summary: str, existing_titles: list[str]) -> int:
+    """Pénalité si le sujet du candidat domine déjà les titres récents."""
+    topic = _world_topic(title, summary)
+    if not topic:
+        return 0
+    recent = sum(1 for t in existing_titles if _world_topic(t) == topic)
+    return 6 if recent >= 2 else 0
+
+
 def collect_ranked_candidates(
     sources: list[str],
     existing_titles: list[str],
@@ -2492,6 +2593,12 @@ def collect_ranked_candidates(
             if importance_score < 0:
                 print(f"    [Ignoré - sujet faible (score {importance_score})] {clean_title}")
                 continue
+
+            if is_world:
+                penalty = _world_diversity_penalty(clean_title, clean_summary, existing_titles)
+                if penalty:
+                    importance_score -= penalty
+                    print(f"    [Monde - diversité] Sujet déjà dominant, score -{penalty} : {clean_title}")
 
             if not is_world and detect_zone(clean_title, clean_summary) == "hors_zone":
                 print(f"    [Ignoré - hors zone de couverture] {clean_title}")
