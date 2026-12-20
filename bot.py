@@ -961,9 +961,8 @@ _HORS_ZONE_MARKERS = (
 )
 
 
-def detect_zone(title: str, summary: str) -> str:
-    """Zone géographique du sujet : ariege / midi / hors_zone / inconnu."""
-    norm = re.sub(r"[^a-z0-9]+", " ", normalize_text(f"{title} {summary}")).strip()
+def _zone_sur_texte(texte: str) -> str:
+    norm = re.sub(r"[^a-z0-9]+", " ", normalize_text(texte)).strip()
     padded = f" {norm} "
     def hit(markers) -> bool:
         return any(f" {m} " in padded or norm.startswith(m + " ") or norm.endswith(" " + m) for m in markers)
@@ -976,6 +975,20 @@ def detect_zone(title: str, summary: str) -> str:
     if hit(_HORS_ZONE_MARKERS):
         return "hors_zone"
     return "inconnu"
+
+
+def detect_zone(title: str, summary: str) -> str:
+    """Zone géographique du sujet : ariege / midi / hors_zone / inconnu.
+
+    Le titre prime : les extraits générés glissent parfois un lieu
+    parasite (« Blain … dans le département de l'Ariège », 20/12) qui
+    inverserait le verdict. Sans lieu dans le titre, on juge sur
+    titre + résumé.
+    """
+    zone_titre = _zone_sur_texte(title)
+    if zone_titre != "inconnu":
+        return zone_titre
+    return _zone_sur_texte(f"{title} {summary}")
 
 
 LOCAL_CATEGORIES = ("Ariège", "Midi pyrénées", "Société")

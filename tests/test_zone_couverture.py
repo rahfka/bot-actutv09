@@ -40,3 +40,16 @@ def test_categorie_locale_ariege():
 def test_categorie_preferee_ariege():
     assert detect_preferred_category("Découvrez cinq sites en Ariège pour les fêtes", "") == "Ariège"
     assert detect_preferred_category("Collision mortelle à Foix", "") == "Faits divers"
+
+
+def test_titre_prime_sur_extrait_pollue():
+    zone = detect_zone(
+        "Courrier anonyme mène gendarmes à Blain après des vols",
+        "Un courrier anonyme oriente les gendarmes vers Blain après des vols à Saint-Nazaire, dans le département de l'Ariège et le bassin Midi-Pyrénées.",
+    )
+    assert zone == "hors_zone"
+    zone = detect_zone(
+        "Séisme mineur de magnitude 1,2",
+        "Un séisme mineur secoue l'Ariège et l'Occitanie.",
+    )
+    assert zone == "ariege"
