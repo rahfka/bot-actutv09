@@ -26,6 +26,9 @@ def test_meme_mot_generique_seul_non_bloque():
 
 
 def test_categorie_locale_jamais_faits_divers():
-    assert bot.detect_local_category("Accident mortel sur la RN20 à Tarascon", "collision") == "Midi pyrénées"
-    assert bot.detect_local_category("Le collège de Foix lance un projet lecture", "éducation") == "Société"
-    assert bot.detect_local_category("Festival de musique à Saint-Girons", "culture") == "Société"
+    # La géographie prime : un sujet ariégeois va en Ariège (jamais Faits divers).
+    assert bot.detect_local_category("Accident mortel sur la RN20 à Tarascon", "collision") == "Ariège"
+    assert bot.detect_local_category("Le collège de Foix lance un projet lecture", "éducation") == "Ariège"
+    assert bot.detect_local_category("Festival de musique à Saint-Girons", "culture") == "Ariège"
+    assert bot.detect_local_category("Le collège de Toulouse lance un projet lecture", "éducation") == "Société"
+    assert bot.detect_local_category("Accident mortel sur la RN21 à Tarbes", "collision") == "Midi pyrénées"

@@ -1,0 +1,42 @@
+import os
+os.environ.setdefault("WP_URL", "https://example.invalid")
+os.environ.setdefault("WP_USER", "test")
+os.environ.setdefault("WP_APP_PASS", "test")
+"""Zone de couverture : Ariège + Midi-Pyrénées, catégorie Ariège."""
+from bot import detect_zone, detect_local_category, detect_preferred_category
+
+
+def test_ariege():
+    assert detect_zone("Mirepoix : le pôle social propose la magie de Noël", "") == "ariege"
+    assert detect_zone("Séisme mineur de magnitude 1,2 dans l'Ariège et Occitanie", "") == "ariege"
+    assert detect_zone("Découvrez cinq sites en Ariège pour les fêtes", "") == "ariege"
+
+
+def test_midi():
+    assert detect_zone("Collision sur la RN 21 entre Tarbes et Lourdes", "") == "midi"
+    assert detect_zone("Flagnac : le bulletin municipal distribué", "") == "midi"
+    assert detect_zone("Démantèlement trafic cannabis au pied des Pyrénées", "") == "midi"
+
+
+def test_hors_zone_cas_reels():
+    assert detect_zone("ABBA GOLD à la gare du Midi de Biarritz, 16 mars 2027", "") == "hors_zone"
+    assert detect_zone("David Castello-Lopes attendu à Biarritz en février 2027", "") == "hors_zone"
+    assert detect_zone("Courrier anonyme mène gendarmes à Blain après des vols", "") == "hors_zone"
+    assert detect_zone("Plusieurs acteurs agricoles condamnés dans le Gard", "") == "hors_zone"
+    assert detect_zone("Vigilance vent et orages dans le Béarn", "") == "hors_zone"
+
+
+def test_inconnu_sans_lieu():
+    assert detect_zone("Piéton fauchée par véhicule de gendarmerie présidentielle", "") == "inconnu"
+    assert detect_zone("Vigilance jaune neige-verglas dans quatre départements", "") == "inconnu"
+    assert detect_zone("Ex-compagnon avoue le meurtre d'une femme en Occitanie", "") == "inconnu"
+
+
+def test_categorie_locale_ariege():
+    assert detect_local_category("Une gazette de Noël manuscrite lancée en Ariège", "") == "Ariège"
+    assert detect_local_category("Bulletin municipal à Flagnac", "") == "Midi pyrénées"
+
+
+def test_categorie_preferee_ariege():
+    assert detect_preferred_category("Découvrez cinq sites en Ariège pour les fêtes", "") == "Ariège"
+    assert detect_preferred_category("Collision mortelle à Foix", "") == "Faits divers"
