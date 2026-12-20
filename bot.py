@@ -3,6 +3,7 @@ import html as _html
 import json
 import os
 import re
+import time
 import unicodedata
 from urllib.parse import parse_qs, unquote, urlparse
 from zoneinfo import ZoneInfo
@@ -408,14 +409,32 @@ def check_wp_api_health() -> tuple[bool, str]:
 
     Sans elle, le bot ne peut ni vérifier les doublons ni publier : mieux vaut
     le signaler franchement à brainbot que terminer en « succès » silencieux.
+
+    Réessais : les runners GitHub subissent des timeouts de connexion
+    transitoires vers l'hébergement (prouvé le 20/12 : run de 13:00 annulé
+    sur ConnectTimeout alors que le site répondait). 4 tentatives avec
+    attentes progressives 5/10/20 s sur les erreurs réseau et les 5xx ;
+    les 4xx sont définitifs, sans réessai.
     """
-    try:
-        res = requests.get(f"{WP_URL}/wp-json/", headers=HEADERS_WP, timeout=15)
-        if res.status_code == 200:
-            return True, "ok"
-        return False, f"http_{res.status_code}"
-    except Exception as e:
-        return False, f"erreur_reseau: {e}"
+    delais = (5, 10, 20)
+    derniere_erreur = "erreur_reseau: aucune tentative"
+    for tentative in range(1, 5):
+        try:
+            res = requests.get(f"{WP_URL}/wp-json/", headers=HEADERS_WP, timeout=15)
+            if res.status_code == 200:
+                return True, "ok"
+            derniere_erreur = f"http_{res.status_code}"
+            if res.status_code < 500:
+                return False, derniere_erreur
+        except Exception as e:
+            derniere_erreur = f"erreur_reseau: {e}"
+        if tentative < 4:
+            print(
+                f"[Santé WP] Tentative {tentative}/4 échouée ({derniere_erreur}), "
+                f"réessai dans {delais[tentative - 1]} s..."
+            )
+            time.sleep(delais[tentative - 1])
+    return False, derniere_erreur
 
 
 def count_posts_since(since_iso: str, category_id: int | None = None) -> int | None:
