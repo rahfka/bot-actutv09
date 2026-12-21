@@ -718,6 +718,32 @@ def compter_phrases_remplissage(html_content: str) -> int:
     return sum(plain.count(phrase) for phrase in _PHRASES_REMPLISSAGE)
 
 
+def dedupe_paragraphs(html_content: str) -> str:
+    """Supprime les paragraphes répétés mot pour mot (texte normalisé).
+
+    Le 21/12/2026, l'article 3964 est sorti avec un paragraphe dupliqué
+    à l'identique : le modèle avait répété un bloc, et aucun contrôle ne
+    le voyait. On garde la première occurrence, on retire les suivantes.
+    Les paragraphes courts (< 40 caractères normalisés) sont épargnés :
+    une phrase courte peut légitimement revenir.
+    """
+    soup = BeautifulSoup(html_content or "", "html.parser")
+    seen: set[str] = set()
+    removed = 0
+    for p in soup.find_all("p"):
+        key = normalize_text(p.get_text(" ", strip=True))
+        if len(key) < 40:
+            continue
+        if key in seen:
+            p.decompose()
+            removed += 1
+        else:
+            seen.add(key)
+    if removed:
+        print(f"    [Anti-doublon] {removed} paragraphe(s) dupliqué(s) retiré(s).")
+    return str(soup)
+
+
 def ensure_seo_structure_and_keyword(
     html_content: str,
     focus_keyword: str,
@@ -726,7 +752,7 @@ def ensure_seo_structure_and_keyword(
     recent_posts: list[dict],
 ) -> str:
     """Vérifie/renforce la présence du mot-clé principal dans l'intro, les H2 et le maillage interne."""
-    content = (html_content or "").strip()
+    content = dedupe_paragraphs((html_content or "").strip())
     kw = (focus_keyword or "").strip()
     kw_norm = normalize_text(kw)
     body_norm = normalize_text(BeautifulSoup(content, "html.parser").get_text(" ", strip=True))
