@@ -505,7 +505,7 @@ def refresh_fd_best_rated() -> bool:
     d'accueil. Ne bloque jamais la publication.
     """
     try:
-        fd_id = get_or_create_category("Faits Divers")
+        fd_id = get_or_create_category("Faits divers")
         res = requests.get(
             f"{WP_URL}/wp-json/wp/v2/posts",
             params={
@@ -1411,7 +1411,18 @@ def get_recent_posts_for_internal_linking() -> list[dict]:
 
 
 def get_or_create_category(category_name: str) -> int:
-    chosen = category_name if category_name in ALLOWED_CATEGORIES else "Midi pyrénées"
+    # Comparaison normalisée (casse/accents) : « Faits Divers » doit
+    # résoudre vers « Faits divers », pas retomber sur Midi pyrénées
+    # (défaut du 21/12 : le bloc Faits divers de l'accueil affichait
+    # les articles Midi).
+    chosen = next(
+        (
+            allowed
+            for allowed in ALLOWED_CATEGORIES
+            if normalize_text(allowed) == normalize_text(category_name)
+        ),
+        "Midi pyrénées",
+    )
     try:
         res = requests.get(
             f"{WP_URL}/wp-json/wp/v2/categories",
