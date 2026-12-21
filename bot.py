@@ -684,6 +684,40 @@ def count_html_words(html_content: str) -> int:
     return len(words)
 
 
+# Phrases méta par lesquelles une génération trop pauvre en faits atteint
+# le seuil de mots sans rien raconter (constat du 21/12/2026 : les articles
+# 3928 et 3916 publiés ce matin-là enchaînent « les éléments fournis ne
+# précisent pas… », « aucune autre information… »). Deux occurrences
+# peuvent relever d'une prudence légitime ; à partir de trois, l'article
+# est du remplissage et il est rejeté plutôt que publié.
+_PHRASES_REMPLISSAGE = (
+    "elements fournis",
+    "informations fournies",
+    "elements d'information",
+    "elements disponibles",
+    "informations disponibles",
+    "n'est pas precise",
+    "ne sont pas precises",
+    "n'est pas detaille",
+    "ne sont pas detailles",
+    "ne sont pas communiquees",
+    "ne sont pas mentionnes",
+    "aucune autre information",
+    "il n'est pas possible de savoir",
+    "n'est pas fourni de detail",
+    "aucune autre precision",
+)
+SEUIL_REMPLISSAGE = 3
+
+
+def compter_phrases_remplissage(html_content: str) -> int:
+    """Compte les phrases méta de remplissage dans un contenu HTML."""
+    plain = normalize_text(
+        BeautifulSoup(html_content or "", "html.parser").get_text(" ", strip=True)
+    )
+    return sum(plain.count(phrase) for phrase in _PHRASES_REMPLISSAGE)
+
+
 def ensure_seo_structure_and_keyword(
     html_content: str,
     focus_keyword: str,
@@ -883,6 +917,13 @@ def call_llm_json(prompt: str) -> str:
                             f"(finish_reason=length, {len(content)} caractères) : tentative suivante."
                         )
                         raise ValueError(f"Réponse {provider['name']} tronquée (length).")
+                    # Succès journalisé avec le fournisseur : sans cette
+                    # ligne, les logs ne nomment que les échecs et le
+                    # générateur d'un article publié reste indémontrable.
+                    print(
+                        f"    [LLM] Réponse {provider['name']} reçue "
+                        f"({len(content)} caractères)."
+                    )
                     return content
                 raise ValueError(f"Réponse {provider['name']} vide.")
             except Exception as exc:
@@ -1338,7 +1379,8 @@ def rewrite_article_seo(
       3. Au moins trois sous-titres <h2> rédigés comme de vrais titres de section (jamais de simples mots-clés), suivis de paragraphes <p> aérés et complets (sans attributs style inline).
     - MOTS-CLÉS SEO : Fournis 4 à 5 expressions courtes et naturelles ("mots_cles_seo"), le premier étant le mot-clé principal (2 à 4 mots ciblés).
     - PHOTO : Fournis 3 requêtes photo en anglais ("mots_cles_photo") décrivant des scènes concrètes et photographiables liées au sujet (objets, lieux, actions, animaux). INTERDIT : nom de personne, nom de commune, portrait de personne identifiable, concepts abstraits ("justice", "solidarité"). Exemple pour un secours en montagne : ["mountain rescue helicopter", "firefighters rope rescue", "pyrenees mountain village"].
-    - LONGUEUR : Rédige un article développé et substantiel d'environ 550 à 750 mots utiles (minimum {MIN_ARTICLE_WORDS} mots).
+    - LONGUEUR : Rédige un article développé et substantiel de 600 à 750 mots utiles (minimum {MIN_ARTICLE_WORDS} mots, rejet automatique en dessous). Répartition imposée : chapô de 50 à 70 mots, « L'essentiel à retenir » en 4 points développés, puis au moins 4 sections <h2> de 110 à 150 mots chacune (contexte, déroulement, réactions ou suites, conséquences pratiques), sans inventer aucun fait absent des informations fournies.
+    - ANTI-REMPLISSAGE : INTERDICTION de commenter l'absence d'information (« les éléments fournis ne précisent pas… », « aucune autre information n'est disponible… », « il n'est pas possible de savoir… »). Si un fait manque, n'écris rien dessus : développe uniquement le contexte général vérifiable (territoire, institutions, suites habituelles) sans phrases méta sur les sources.
 
     {linking_instructions}
 
@@ -1352,57 +1394,99 @@ def rewrite_article_seo(
       {category_instruction}
     """
 
-    content_str = call_llm_json(prompt)
-    try:
-        article = extract_json_object(content_str)
-    except ValueError:
-        print(
-            f"    [Avertissement LLM] JSON illisible ({len(content_str)} caractères) : "
-            f"{content_str[:120]!r}"
+    # Génération + contrôle de longueur, avec une relance d'expansion
+    # unique si le premier texte est trop court : le 20/12/2026, les
+    # générations de secours (Groq gpt-oss-20b) sont sorties à 239–342
+    # mots et rejetées sans seconde chance (7 rejets dans la journée),
+    # alors que la seule génération ≥420 mots (511 mots, gpt-oss-120b)
+    # a publié. Une relance ciblée coûte un appel LLM de plus, seulement
+    # quand le premier texte est rejeté. (Restauré le 21/12/2026 : la
+    # PR #22, branchée avant la PR #21, avait silencieusement écrasé
+    # cette relance et le journal du fournisseur.)
+    word_count = 0
+    for longueur_attempt in (1, 2):
+        active_prompt = prompt
+        if longueur_attempt == 2:
+            print(
+                f"    [Longueur] Article trop court ({word_count} mots < {MIN_ARTICLE_WORDS}) : "
+                "relance d'expansion unique."
+            )
+            active_prompt = prompt + (
+                f"\n\nIMPORTANT LONGUEUR : ta première version faisait {word_count} mots, "
+                f"sous le minimum de {MIN_ARTICLE_WORDS} mots, et a été rejetée. Réécris "
+                "l'article complet en visant 600 à 750 mots : chapô de 50 à 70 mots, "
+                "« L'essentiel à retenir » en 4 points développés, puis au moins 4 sections "
+                "<h2> de 110 à 150 mots chacune, en développant le contexte, le déroulement "
+                "et les conséquences sans inventer aucun fait absent des informations fournies "
+                "et sans commenter l'absence d'information."
+            )
+        content_str = call_llm_json(active_prompt)
+        try:
+            article = extract_json_object(content_str)
+        except ValueError:
+            print(
+                f"    [Avertissement LLM] JSON illisible ({len(content_str)} caractères) : "
+                f"{content_str[:120]!r}"
+            )
+            raise
+
+        if not article.get("titre_seo") or not article.get("contenu_html"):
+            raise ValueError("Champs obligatoires manquants ('titre_seo' ou 'contenu_html').")
+
+        seo_title = format_seo_title(str(article["titre_seo"]), TARGET_TITLE_MAX)
+        if not seo_title:
+            seo_title = format_seo_title(title, TARGET_TITLE_MAX)
+
+        if is_world:
+            cat_name = "Monde"
+        elif forced_category in ALLOWED_CATEGORIES:
+            cat_name = forced_category
+        else:
+            cat_name = str(article.get("nom_categorie") or "Midi pyrénées").strip()
+            if cat_name not in ALLOWED_CATEGORIES:
+                cat_name = "Midi pyrénées"
+
+        tags = sanitize_tags(article.get("mots_cles_seo"), is_world=is_world)
+        focus_keyword = tags[0]
+
+        slug_source = str(article.get("slug_url") or seo_title or focus_keyword)
+        slug_url = (
+            re.sub(r"[^a-z0-9-]+", "-", normalize_text(slug_source)).strip("-")[:55]
+            or ("actu-monde" if is_world else "actu-ariege")
         )
-        raise
 
-    if not article.get("titre_seo") or not article.get("contenu_html"):
-        raise ValueError("Champs obligatoires manquants ('titre_seo' ou 'contenu_html').")
+        meta_desc = format_meta_description(
+            str(article.get("meta_description") or ""),
+            focus_keyword or seo_title,
+            MAX_META_LEN,
+        )
 
-    seo_title = format_seo_title(str(article["titre_seo"]), TARGET_TITLE_MAX)
-    if not seo_title:
-        seo_title = format_seo_title(title, TARGET_TITLE_MAX)
-
-    if is_world:
-        cat_name = "Monde"
-    elif forced_category in ALLOWED_CATEGORIES:
-        cat_name = forced_category
-    else:
-        cat_name = str(article.get("nom_categorie") or "Midi pyrénées").strip()
-        if cat_name not in ALLOWED_CATEGORIES:
-            cat_name = "Midi pyrénées"
-
-    tags = sanitize_tags(article.get("mots_cles_seo"), is_world=is_world)
-    focus_keyword = tags[0]
-
-    slug_source = str(article.get("slug_url") or seo_title or focus_keyword)
-    slug_url = (
-        re.sub(r"[^a-z0-9-]+", "-", normalize_text(slug_source)).strip("-")[:55]
-        or ("actu-monde" if is_world else "actu-ariege")
-    )
-
-    meta_desc = format_meta_description(
-        str(article.get("meta_description") or ""),
-        focus_keyword or seo_title,
-        MAX_META_LEN,
-    )
-
-    body_html = ensure_seo_structure_and_keyword(
-        str(article["contenu_html"]),
-        focus_keyword,
-        meta_desc,
-        site_url,
-        recent_posts,
-    )
-    word_count = count_html_words(body_html)
+        body_html = ensure_seo_structure_and_keyword(
+            str(article["contenu_html"]),
+            focus_keyword,
+            meta_desc,
+            site_url,
+            recent_posts,
+        )
+        word_count = count_html_words(body_html)
+        if word_count >= MIN_ARTICLE_WORDS:
+            break
     if word_count < MIN_ARTICLE_WORDS:
-        raise ValueError(f"Article généré trop court ({word_count} mots < {MIN_ARTICLE_WORDS}).")
+        raise ValueError(
+            f"Article généré trop court ({word_count} mots < {MIN_ARTICLE_WORDS}) "
+            "après relance d'expansion."
+        )
+
+    # Garde-fou qualité : un article qui atteint le seuil de mots en
+    # commentant l'absence d'information est du remplissage, pas une
+    # actualité. Rejeté ici, avant image et publication ; le candidat
+    # suivant prend la place (publish_first_valid).
+    remplissage = compter_phrases_remplissage(body_html)
+    if remplissage >= SEUIL_REMPLISSAGE:
+        raise ValueError(
+            f"Article rejeté pour remplissage : {remplissage} phrases méta "
+            f"(seuil {SEUIL_REMPLISSAGE}), source trop pauvre en faits."
+        )
 
     provisional_url = f"{site_url}/{slug_url}/"
     schema_script = build_news_article_schema(
