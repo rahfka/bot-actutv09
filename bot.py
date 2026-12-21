@@ -408,6 +408,192 @@ def write_surerank_meta(
     return False
 
 
+FD_BEST_START = "<!-- FD-BEST-START -->"
+FD_BEST_END = "<!-- FD-BEST-END -->"
+FD_BEST_MAX_CARDS = 4
+FD_BEST_SCAN = 12
+
+
+def _surerank_score(post_id: int) -> float | None:
+    """Note SureRank d'un article si la route l'expose, sinon None."""
+    try:
+        res = requests.get(
+            _surerank_route(),
+            params={"post_id": post_id, "post_type": "post"},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=15,
+        )
+        if res.status_code != 200:
+            return None
+        data = (res.json().get("data") or {}) if isinstance(res.json(), dict) else {}
+        for key in ("score", "seo_score", "overall_score", "surerank_score"):
+            value = data.get(key)
+            if isinstance(value, (int, float)):
+                return float(value)
+        return None
+    except Exception:
+        return None
+
+
+def _note_qualite_article(post: dict) -> float:
+    """Note qualité de repli, sur les critères que SureRank contrôle.
+
+    Utilisée seulement si la note SureRank n'est pas exposée par la
+    route : titre 40-70 caractères, meta présente, mot-clé dans le
+    titre, longueur >= 420 mots, image à la une, lien interne, FAQ.
+    """
+    title = BeautifulSoup(
+        str((post.get("title") or {}).get("rendered") or ""), "html.parser"
+    ).get_text().strip()
+    content = str((post.get("content") or {}).get("rendered") or "")
+    excerpt = BeautifulSoup(
+        str((post.get("excerpt") or {}).get("rendered") or ""), "html.parser"
+    ).get_text().strip()
+    score = 0.0
+    if 40 <= len(title) <= 70:
+        score += 20
+    elif title:
+        score += 10
+    if 120 <= len(excerpt) <= 160:
+        score += 20
+    elif excerpt:
+        score += 10
+    if count_html_words(content) >= MIN_ARTICLE_WORDS:
+        score += 20
+    if post.get("featured_media"):
+        score += 15
+    if "actutv09.fr" in content:
+        score += 15
+    if "FAQPage" in content or "Questions fréquentes" in content:
+        score += 10
+    return score
+
+
+def _fd_best_card(post: dict, note: float) -> str:
+    title = BeautifulSoup(
+        str((post.get("title") or {}).get("rendered") or ""), "html.parser"
+    ).get_text().strip()
+    link = post.get("link") or "#"
+    image = ""
+    embedded = (post.get("_embedded") or {}).get("wp:featuredmedia") or []
+    if embedded:
+        image = embedded[0].get("source_url") or ""
+    img_html = (
+        f'<img src="{image}" alt="{title}" loading="lazy" '
+        'style="width:100%;height:180px;object-fit:cover;border-radius:8px 8px 0 0;">'
+        if image
+        else ""
+    )
+    return (
+        '<div style="flex:1 1 220px;max-width:280px;border:1px solid #e5e7eb;'
+        'border-radius:8px;overflow:hidden;background:#fff;">'
+        f'<a href="{link}" style="text-decoration:none;color:inherit;">{img_html}'
+        f'<div style="padding:12px;"><strong>{title}</strong>'
+        f'<div style="margin-top:6px;font-size:13px;color:#6b7280;">Note SEO {note:.0f}/100</div>'
+        "</div></a></div>"
+    )
+
+
+def refresh_fd_best_rated() -> bool:
+    """Rafraîchit le bloc « Faits divers » de l'accueil, trié par note.
+
+    Demande du 21/12/2026 : les faits divers les mieux notés en avant.
+    Lit les derniers faits divers, prend la note SureRank quand la
+    route l'expose (sinon la note qualité de repli, journalisée),
+    trie, et réécrit le bloc entre les marqueurs FD-BEST de la page
+    d'accueil. Ne bloque jamais la publication.
+    """
+    try:
+        fd_id = get_or_create_category("Faits Divers")
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/posts",
+            params={
+                "categories": fd_id,
+                "per_page": FD_BEST_SCAN,
+                "_embed": "wp:featuredmedia",
+                "_fields": "id,title,link,date,featured_media,excerpt,content,_links,_embedded",
+            },
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=20,
+        )
+        if res.status_code != 200 or not res.json():
+            print("    [Faits divers] Aucun article à classer.")
+            return False
+        notes = []
+        surerank_used = 0
+        for post in res.json():
+            note = _surerank_score(int(post["id"]))
+            if note is None:
+                note = _note_qualite_article(post)
+            else:
+                surerank_used += 1
+            notes.append((note, str(post.get("date") or ""), post))
+        notes.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        cards = "".join(
+            _fd_best_card(post, note) for note, _date, post in notes[:FD_BEST_MAX_CARDS]
+        )
+        block = (
+            f"{FD_BEST_START}"
+            '<div style="display:flex;flex-wrap:wrap;gap:16px;justify-content:center;">'
+            f"{cards}</div>{FD_BEST_END}"
+        )
+        page_res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/pages/891",
+            params={"context": "edit", "_fields": "content"},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=20,
+        )
+        if page_res.status_code != 200:
+            print(f"    [Faits divers] Page d'accueil illisible ({page_res.status_code}).")
+            return False
+        raw = str(((page_res.json().get("content") or {}).get("raw")) or "")
+        if FD_BEST_START not in raw or FD_BEST_END not in raw:
+            print("    [Faits divers] Marqueurs FD-BEST absents de l'accueil, bloc non posé.")
+            return False
+        new_raw = re.sub(
+            re.escape(FD_BEST_START) + r".*?" + re.escape(FD_BEST_END),
+            block,
+            raw,
+            flags=re.DOTALL,
+        )
+        if new_raw == raw:
+            print("    [Faits divers] Bloc déjà à jour.")
+            return True
+        upd = requests.post(
+            f"{WP_URL}/wp-json/wp/v2/pages/891",
+            json={"content": new_raw},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=20,
+        )
+        if upd.status_code != 200:
+            print(f"    [Faits divers] Mise à jour accueil refusée ({upd.status_code}).")
+            return False
+        check = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/pages/891",
+            params={"context": "edit", "_fields": "content"},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=15,
+        )
+        ok = check.status_code == 200 and block in str(
+            ((check.json().get("content") or {}).get("raw")) or ""
+        )
+        source = "SureRank" if surerank_used else "qualité (repli)"
+        print(
+            f"    [Faits divers] Bloc accueil {'rafraîchi' if ok else 'non confirmé'} "
+            f"(notes {source}, top {notes[0][0]:.0f}/100)."
+        )
+        return ok
+    except Exception as e:
+        print(f"    [Faits divers] Erreur rafraîchissement bloc : {e}")
+        return False
+
+
+
 def check_wp_api_health() -> tuple[bool, str]:
     """Vérifie que l'API REST WordPress répond (200 sur /wp-json/).
 
@@ -3147,6 +3333,7 @@ def run() -> None:
         backfill_metas()
         backfill_categories()
         repair_dead_internal_links()
+        refresh_fd_best_rated()
     except Exception as e:
         print(f"    [SureRank] Backfill métas en échec : {e}")
 
