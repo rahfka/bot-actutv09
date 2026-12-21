@@ -39,3 +39,37 @@ def test_carte_contient_note_et_lien():
 def test_marqueurs_bloc():
     assert bot.FD_BEST_START == "<!-- FD-BEST-START -->"
     assert bot.FD_BEST_END == "<!-- FD-BEST-END -->"
+
+
+class _FakeResponse:
+    status_code = 200
+
+    def json(self):
+        return [{"name": "Faits divers", "id": 4}]
+
+
+def test_categorie_faits_divers_casse_majuscule(monkeypatch):
+    """Régression 21/12 : « Faits Divers » retombait sur Midi pyrénées
+    (garde sensible à la casse), le bloc accueil affichait les Midi."""
+    seen = {}
+
+    def fake_get(url, params=None, **kwargs):
+        seen.update(params or {})
+        return _FakeResponse()
+
+    monkeypatch.setattr(bot.requests, "get", fake_get)
+    assert bot.get_or_create_category("Faits Divers") == 4
+    assert seen.get("search") == "Faits divers"
+
+
+def test_appels_categorie_litteraux_autorises():
+    """Chaque nom de catégorie littéral passé à get_or_create_category
+    doit figurer tel quel dans ALLOWED_CATEGORIES."""
+    import pathlib
+    import re
+
+    source = pathlib.Path(bot.__file__).read_text(encoding="utf-8")
+    litteraux = re.findall(r'get_or_create_category\("([^"]+)"\)', source)
+    assert litteraux
+    for nom in litteraux:
+        assert nom in bot.ALLOWED_CATEGORIES, nom
