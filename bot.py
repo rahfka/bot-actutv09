@@ -3093,6 +3093,34 @@ def publish_candidate(
         if media_id is not None:
             post_data["featured_media"] = media_id
 
+        # Recheck juste avant publication (doublon « dents » du 21/12/2026 :
+        # deux runs qui se chevauchent ont chacun lu les titres avant que
+        # l'autre publie). On relit les derniers titres publiés et on
+        # abandonne si un quasi-doublon est apparu entre-temps.
+        try:
+            fresh = requests.get(
+                f"{WP_URL}/wp-json/wp/v2/posts",
+                params={"per_page": 20, "status": "publish", "_fields": "title"},
+                auth=WP_AUTH,
+                headers=HEADERS_WP,
+                timeout=15,
+            )
+            if fresh.status_code == 200:
+                fresh_titles = [
+                    normalize_text(
+                        BeautifulSoup(
+                            p.get("title", {}).get("rendered", ""), "html.parser"
+                        ).get_text()
+                    )
+                    for p in fresh.json()
+                    if isinstance(p, dict)
+                ]
+                if is_already_published(final_title, fresh_titles):
+                    print(f"    [Ignoré - doublon détecté avant publication] {final_title}")
+                    return None, None, False, "doublon"
+        except Exception as e:
+            print(f"    [Recheck doublon impossible : {e}]")
+
         res = requests.post(
             f"{WP_URL}/wp-json/wp/v2/posts",
             json=post_data,
