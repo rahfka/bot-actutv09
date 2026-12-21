@@ -1214,6 +1214,9 @@ _ARIEGE_MARKERS = (
     "mirepoix", "saverdun", "mazeres", "lezat", "varilhes", "ax les thermes",
     "vicdessos", "massat", "seix", "prat bonrepaux", "saint lizier",
     "castillon en couserans", "ustou", "aulus", "luzenac", "tarascon sur ariege",
+    "bezac", "mercus", "saint paul de jarrat", "montgailhard", "vernajoul",
+    "ferrieres sur ariege", "ganac", "serres sur arget", "brassac",
+    "les cabannes", "belesta", "chalabre",
 )
 _MIDI_MARKERS = (
     "midi pyrenees", "toulouse", "haute garonne", "gers", "tarn",
@@ -1233,6 +1236,11 @@ _HORS_ZONE_MARKERS = (
     "languedoc", "roussillon", "charente", "vienne",
     "cantal", "correze", "cevennes", "aubrac", "massif central",
     "pau", "bearn", "pyrenees atlantiques", "agen", "lot et garonne",
+    "lille", "nord", "pas de calais", "amiens", "reims", "strasbourg",
+    "nantes", "rennes", "grenoble", "nice", "toulon", "clermont", "dijon",
+    "orleans", "tours", "angers", "le mans", "brest", "metz", "nancy",
+    "rouen", "caen", "limoges", "poitiers", "besancon", "saint etienne",
+    "havre", "dunkerque", "arras", "lens", "valenciennes", "compiegne",
 )
 
 
@@ -3006,7 +3014,8 @@ _FD_MARKERS = (
     "inondation", "tempete", "foudre", "chute mortelle", "agression",
     "vol a", "braquage", "rixe", "violence", "drogue", "trafic",
     "saisie", "perquisition", "garde a vue", "mis en examen",
-    "course poursuite", "delit de fuite", "alcool au volant",
+    "course poursuite", "delit de fuite", "alcool au volant", "fusillade",
+    "tue", "tues", "meurtre", "homicide", "couteau", "arme", "tir",
 )
 
 

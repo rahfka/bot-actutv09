@@ -53,3 +53,17 @@ def test_titre_prime_sur_extrait_pollue():
         "Un séisme mineur secoue l'Ariège et l'Occitanie.",
     )
     assert zone == "ariege"
+
+
+def test_lille_hors_zone():
+    assert detect_zone("Deux jeunes tués à Lille par une fusillade", "") == "hors_zone"
+
+
+def test_bezac_ariege():
+    assert detect_zone("Assemblée générale du comité des fêtes de Bézac", "") == "ariege"
+
+
+def test_fusillade_est_fait_divers():
+    from bot import est_fait_divers
+
+    assert est_fait_divers("Fusillade à Toulouse", "Deux blessés.")
