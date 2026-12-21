@@ -1890,40 +1890,95 @@ def _meta_description_defectueuse(description: str) -> bool:
     return False
 
 
-def _categorie_cible_reclassement(zone: str, categorie_actuelle: str) -> str | None:
-    """Catégorie cible d'un reclassement rétroactif, ou None si rien à faire.
+def count_local_quota_posts(since_iso: str) -> int | None:
+    """Articles locaux du jour comptant pour le quota (hors faits divers).
 
-    - Sujet ariégeois rangé en Midi pyrénées / Société -> Ariège.
-    - Sujet explicitement hors zone rangé en rubrique locale -> Faits divers.
-    - Sujet midi rangé en Ariège -> Midi pyrénées.
-    Les Faits divers et Monde ne sont jamais déplacés (rubriques
-    thématiques assumées), et sans lieu identifiable on ne touche à rien.
-    """
-    if categorie_actuelle in ("Faits divers", "Monde"):
-        return None
-    if zone == "ariege" and categorie_actuelle in ("Midi pyrénées", "Société"):
-        return "Ariège"
-    if zone == "hors_zone" and categorie_actuelle in ("Midi pyrénées", "Société", "Ariège"):
-        return "Faits divers"
-    if zone == "midi" and categorie_actuelle == "Ariège":
-        return "Midi pyrénées"
-    return None
-
-
-def backfill_categories(max_fix: int = 5) -> int:
-    """Reclasse les articles récents mal rangés géographiquement.
-
-    La catégorie Ariège n'existe que depuis le 20/12/2026 : les sujets
-    ariégeois publiés avant dorment en Midi pyrénées / Société, et un
-    sujet hors zone (Blain) a été rangé en Midi pyrénées. À chaque run,
-    on relit les 30 derniers articles, on détecte la zone du titre +
-    extrait, et on déplace ceux dont la catégorie contredit la zone
-    (borné à max_fix par run, relecture de confirmation après écriture).
+    Depuis la double catégorisation (géographie + Faits Divers), compter
+    par catégorie compterait les faits divers dans le quota local alors
+    qu'ils sont publiés au-delà. On relit donc les articles du jour et on
+    compte ceux qui portent une catégorie géographique sans Faits Divers.
     """
     try:
         res = requests.get(
             f"{WP_URL}/wp-json/wp/v2/posts",
-            params={"per_page": 30, "_fields": "id,title,excerpt,categories"},
+            params={
+                "after": since_iso,
+                "per_page": 100,
+                "_fields": "id,categories",
+            },
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=20,
+        )
+        if res.status_code != 200:
+            return None
+        cat_res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/categories",
+            params={"per_page": 50, "_fields": "id,name"},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=20,
+        )
+        if cat_res.status_code != 200:
+            return None
+        ids_par_nom = {c["name"]: c["id"] for c in cat_res.json()}
+        geo_ids = {ids_par_nom.get("Ariège"), ids_par_nom.get("Midi pyrénées")}
+        fd_id = ids_par_nom.get("Faits Divers")
+        count = 0
+        for post in res.json():
+            cats = set(post.get("categories") or [])
+            if cats & geo_ids and fd_id not in cats:
+                count += 1
+        return count
+    except Exception:
+        return None
+
+
+def _categories_cibles_reclassement(
+    zone: str, actuelles: set[str], fait_divers: bool
+) -> set[str] | None:
+    """Ensemble de catégories cible d'un reclassement, ou None si rien à faire.
+
+    Géographie d'abord (Ariège / Midi pyrénées), Faits Divers en plus
+    pour les vrais faits divers de toute la région, Société conservée
+    pour les sujets de société. Un article politique rangé en Faits
+    Divers (pollution constatée le 21/12) ressort en géographique +
+    Société. Monde n'est jamais touché ; sans lieu identifiable, rien.
+    """
+    if "Monde" in actuelles:
+        return None
+    if zone == "hors_zone":
+        cibles = {"Faits Divers"}
+        return cibles if cibles != actuelles else None
+    if zone == "ariege":
+        geo = "Ariège"
+    elif zone == "midi":
+        geo = "Midi pyrénées"
+    else:
+        return None
+    cibles = {geo}
+    if fait_divers:
+        cibles.add("Faits Divers")
+    elif "Société" in actuelles or "Faits Divers" in actuelles:
+        cibles.add("Société")
+    return cibles if cibles != actuelles else None
+
+
+def backfill_categories(max_fix: int = 10) -> int:
+    """Reclasse les articles récents : géographie + rubrique thématique.
+
+    Depuis le 21/12/2026, chaque article local porte sa catégorie
+    géographique (Ariège / Midi pyrénées) et, pour les faits divers, la
+    rubrique Faits Divers en plus. Les articles publiés avant dorment
+    dans une seule catégorie, et Faits Divers contient des sujets
+    politiques. À chaque run, on relit les 100 derniers articles et on
+    aligne leurs catégories (borné à max_fix par run, relecture de
+    confirmation après écriture).
+    """
+    try:
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/posts",
+            params={"per_page": 100, "_fields": "id,title,excerpt,categories"},
             auth=WP_AUTH,
             headers=HEADERS_WP,
             timeout=20,
@@ -1950,10 +2005,10 @@ def backfill_categories(max_fix: int = 5) -> int:
             break
         post_id = post.get("id")
         cats = post.get("categories") or []
-        if not post_id or len(cats) != 1:
+        if not post_id or not cats:
             continue
-        actuelle = noms_par_id.get(cats[0])
-        if not actuelle:
+        actuelles = {noms_par_id.get(c) for c in cats} - {None}
+        if not actuelles:
             continue
         title = BeautifulSoup(
             str((post.get("title") or {}).get("rendered") or ""), "html.parser"
@@ -1961,14 +2016,16 @@ def backfill_categories(max_fix: int = 5) -> int:
         excerpt = BeautifulSoup(
             str((post.get("excerpt") or {}).get("rendered") or ""), "html.parser"
         ).get_text().strip()
-        cible = _categorie_cible_reclassement(detect_zone(title, excerpt), actuelle)
-        if not cible:
+        cibles = _categories_cibles_reclassement(
+            detect_zone(title, excerpt), actuelles, est_fait_divers(title, excerpt)
+        )
+        if not cibles:
             continue
-        cible_id = get_or_create_category(cible)
+        cible_ids = sorted(get_or_create_category(c) for c in cibles)
         try:
             upd = requests.post(
                 f"{WP_URL}/wp-json/wp/v2/posts/{post_id}",
-                json={"categories": [cible_id]},
+                json={"categories": cible_ids},
                 auth=WP_AUTH,
                 headers=HEADERS_WP,
                 timeout=20,
@@ -1983,9 +2040,9 @@ def backfill_categories(max_fix: int = 5) -> int:
                 headers=HEADERS_WP,
                 timeout=15,
             )
-            if check.status_code == 200 and (check.json().get("categories") or []) == [cible_id]:
+            if check.status_code == 200 and sorted(check.json().get("categories") or []) == cible_ids:
                 fixed += 1
-                print(f"    [Catégories] Article {post_id} reclassé {actuelle} -> {cible} : {title}")
+                print(f"    [Catégories] Article {post_id} reclassé {sorted(actuelles)} -> {sorted(cibles)} : {title}")
             else:
                 print(f"    [Catégories] Reclassement article {post_id} non confirmé à la relecture.")
         except Exception as e:
@@ -2732,6 +2789,48 @@ def collect_ranked_candidates(
     return candidates
 
 
+def categories_for_article(
+    cat_name: str, is_world: bool, title: str, summary: str
+) -> list[str]:
+    """Catégories d'un article : la géographie d'abord, le thème ensuite.
+
+    Demande du 21/12/2026 : un sujet ariégeois va dans Ariège, un sujet
+    hors Ariège dans Midi pyrénées, et les faits divers de toute la
+    région restent visibles dans la rubrique Faits Divers. Un fait
+    divers de Foix porte donc [Ariège, Faits Divers], un fait divers de
+    Toulouse [Midi pyrénées, Faits Divers]. Société reste en rubrique
+    secondaire des sujets de société non faits divers.
+    """
+    if is_world:
+        return ["Monde"]
+    zone = detect_zone(title, summary)
+    geo = "Ariège" if zone == "ariege" else "Midi pyrénées"
+    cats = [geo]
+    if cat_name == "Faits divers":
+        cats.append("Faits Divers")
+    elif cat_name == "Société":
+        cats.append("Société")
+    return cats
+
+
+_FD_MARKERS = (
+    "accident", "incendie", "agress", "cambriol", "interpell", "gendarm",
+    "pompier", "noyade", "disparition", "proces", "tribunal", "condamn",
+    "blesse", "decede", "collision", "carambolage", "explosion",
+    "inondation", "tempete", "foudre", "chute mortelle", "agression",
+    "vol a", "braquage", "rixe", "violence", "drogue", "trafic",
+    "saisie", "perquisition", "garde a vue", "mis en examen",
+    "course poursuite", "delit de fuite", "alcool au volant",
+)
+
+
+def est_fait_divers(title: str, summary: str) -> bool:
+    """Vrai si le sujet relève des faits divers (mots-clés du genre)."""
+    norm = re.sub(r"[^a-z0-9]+", " ", normalize_text(f"{title} {summary}")).strip()
+    padded = f" {norm} "
+    return any(f" {m}" in padded for m in _FD_MARKERS)
+
+
 def publish_candidate(
     item: dict,
     existing_titles: list[str],
@@ -2762,7 +2861,10 @@ def publish_candidate(
             print(f"    [Ignoré - doublon après réécriture] {final_title}")
             return None, None, False, "doublon"
         cat_name = "Monde" if is_world else article["nom_categorie"]
-        cat_id = get_or_create_category(cat_name)
+        cat_names = categories_for_article(
+            cat_name, is_world, final_title, enriched_summary
+        )
+        cat_ids = [get_or_create_category(c) for c in cat_names]
 
         tag_ids = []
         for t_name in article["mots_cles_seo"]:
@@ -2787,7 +2889,7 @@ def publish_candidate(
             "excerpt": article["meta_description"],
             "content": article["contenu_html"],
             "status": "publish",
-            "categories": [cat_id],
+            "categories": cat_ids,
             "tags": tag_ids,
             # Champs SEO SureRank dès la création (ignorés sans risque si la
             # meta n'est pas exposée via REST ; write_surerank_meta confirme).
@@ -2946,21 +3048,18 @@ def run() -> None:
             {"slot": slot, "published_count": 0, "executed_commands": command_names},
         )
         return
-    # Le quota local se compte sur les rubriques locales (Midi pyrénées,
-    # Société) : les faits divers, toujours publiés, ne le remplissent pas.
-    local_today = 0
-    for local_cat in LOCAL_CATEGORIES:
-        local_cat_id = get_or_create_category(local_cat)
-        local_count = count_posts_since(day_start_iso, local_cat_id)
-        if local_count is None:
-            print("    [Quota] Comptage local impossible (API WordPress) : publication suspendue par prudence.")
-            report_to_orchestrator(
-                "error",
-                "Quota local invérifiable (API WordPress) : publication suspendue pour éviter les doublons.",
-                {"slot": slot, "published_count": 0, "executed_commands": command_names},
-            )
-            return
-        local_today += local_count
+    # Le quota local compte les articles géographiques hors faits divers :
+    # depuis la double catégorisation, un fait divers porte aussi sa
+    # catégorie géographique sans pour autant remplir le quota.
+    local_today = count_local_quota_posts(day_start_iso)
+    if local_today is None:
+        print("    [Quota] Comptage local impossible (API WordPress) : publication suspendue par prudence.")
+        report_to_orchestrator(
+            "error",
+            "Quota local invérifiable (API WordPress) : publication suspendue pour éviter les doublons.",
+            {"slot": slot, "published_count": 0, "executed_commands": command_names},
+        )
+        return
 
     existing_titles = get_already_published_titles()
     recent_posts = get_recent_posts_for_internal_linking()
