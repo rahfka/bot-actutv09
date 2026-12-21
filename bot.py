@@ -294,7 +294,7 @@ def build_surerank_meta(seo_title: str, meta_description: str) -> dict:
     if len(description) > MAX_META_LEN:
         description = enforce_max_chars(description, MAX_META_LEN)
     return {
-        "page_title": enforce_max_chars(seo_title, MAX_TITLE_LEN),
+        "page_title": enforce_max_chars(seo_title, MAX_TITLE_LEN, strip_dangling=True),
         # La description garde sa ponctuation finale (enforce_max_chars la
         # retirerait) tant qu'elle tient dans la limite.
         "page_description": description,
@@ -786,26 +786,53 @@ def clean_source_title(raw_title: str) -> str:
     return title.strip()
 
 
-def enforce_max_chars(text: str, max_len: int = MAX_TITLE_LEN) -> str:
+_DANGLING_TITLE_WORDS = {
+    "de", "du", "des", "à", "au", "aux", "en", "le", "la", "les", "un",
+    "une", "et", "ou", "pour", "sur", "dans", "par", "avec", "sans",
+    "chez", "vers", "sous", "entre", "qui", "que", "dont", "où", "est",
+    "sont", "se", "sa", "son", "ses", "ce", "cette", "ces", "leur",
+    "leurs", "plus", "très", "aussi", "comme", "mais", "donc", "car",
+}
+
+
+def _strip_dangling_title_words(title: str) -> str:
+    """Retire les mots de liaison finaux d'un titre amputé (« …3 100 km de »).
+
+    La coupe à la limite de caractères laissait des titres terminés par
+    « de », « en », « pour », « des »… (constaté en production le
+    22/12/2026 sur l'article vedette et plusieurs articles récents).
+    """
+    result = (title or "").strip(" -–—|:;,.")
+    while result:
+        last = result.rsplit(" ", 1)[-1].strip(" -–—|:;,.").lower()
+        if last not in _DANGLING_TITLE_WORDS or " " not in result:
+            break
+        result = result.rsplit(" ", 1)[0].strip(" -–—|:;,.")
+    return result
+
+
+def enforce_max_chars(text: str, max_len: int = MAX_TITLE_LEN, strip_dangling: bool = False) -> str:
     """Garantit strictement une longueur <= max_len caractères (espaces inclus)."""
     cleaned = BeautifulSoup(text or "", "html.parser").get_text()
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" -–—|:;,.")
     if len(cleaned) <= max_len:
-        return cleaned
+        return _strip_dangling_title_words(cleaned) if strip_dangling else cleaned
 
     cut = cleaned[:max_len].rstrip()
     last_space = cut.rfind(" ")
     if last_space >= int(max_len * 0.6):
         cut = cut[:last_space].rstrip(" -–—|:;,.")
     result = cut[:max_len].strip(" -–—|:;,.")
-    return result if len(result) <= max_len else cleaned[:max_len].strip()
+    if len(result) > max_len:
+        result = cleaned[:max_len].strip()
+    return _strip_dangling_title_words(result) if strip_dangling else result
 
 
 def format_seo_title(raw_text: str, max_len: int = TARGET_TITLE_MAX) -> str:
     """Nettoie un titre SEO naturel et applique une limite stricte (<= 58 car. par défaut)."""
     cleaned = clean_source_title(raw_text)
     cleaned = cleaned.replace('"', "").replace("«", "").replace("»", "").strip()
-    formatted = enforce_max_chars(cleaned, max_len)
+    formatted = enforce_max_chars(cleaned, max_len, strip_dangling=True)
     if formatted:
         return formatted[0].upper() + formatted[1:]
     return ""
@@ -1599,7 +1626,7 @@ def rewrite_article_seo(
     Rédige un article journalistique original, clair, utile, factuel et optimisé pour le référencement naturel (SEO et plugin SureRank).
 
     Règles éditoriales et SEO strictes :
-    - TITRE SEO <= 58 CARACTÈRES : "titre_seo" doit faire entre 42 et 58 caractères (espaces compris, strictement sous 60 caractères). Écris un vrai titre de presse lisible et naturel avec un verbe ou une formulation claire, le sujet et le lieu/pays concerné. INTERDICTION d'accoler des mots-clés bruts type "neige skieurs" ou "manifestation crise logement". Pas de point final, pas de guillemets.
+    - TITRE SEO <= 58 CARACTÈRES : "titre_seo" doit faire entre 42 et 58 caractères (espaces compris, strictement sous 60 caractères). Écris un vrai titre de presse lisible et naturel avec un verbe ou une formulation claire, le sujet et le lieu/pays concerné. Le titre doit être une phrase complète et autonome : il ne doit jamais se terminer par un mot de liaison (de, du, des, en, pour, à, le, la, et…) ni donner l'impression d'être coupé. Compte les caractères ; en cas de doute, écris un titre plus court plutôt qu'un titre amputé. INTERDICTION d'accoler des mots-clés bruts type "neige skieurs" ou "manifestation crise logement". Pas de point final, pas de guillemets.
     - SLUG SEO : "slug_url" court (3 à 5 mots séparés par des tirets), clair, en minuscules sans accents, reflétant le titre SEO.
     - MÉTA-DESCRIPTION : "meta_description" entre 135 et 155 caractères, rédigée en une ou deux phrases naturelles qui résument l'enjeu de l'article avec un repère géographique pertinent, sans suite de mots-clés collés.
     - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent (pas de mention de France 24, Le Monde, La Dépêche, AFP, Reuters, etc.).
@@ -3062,7 +3089,7 @@ def publish_candidate(
         # doublon alors que le titre source ne l'était pas en apparence
         # (doublons A9 du 17/12/2026). On s'arrête avant catégories, tags,
         # image et publication.
-        final_title = enforce_max_chars(article["titre_seo"], MAX_TITLE_LEN)
+        final_title = enforce_max_chars(article["titre_seo"], MAX_TITLE_LEN, strip_dangling=True)
         if is_already_published(final_title, existing_titles) or article.get("slug_url") in PUBLISHED_SLUGS:
             print(f"    [Ignoré - doublon après réécriture] {final_title}")
             return None, None, False, "doublon"
