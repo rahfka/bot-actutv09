@@ -4,6 +4,7 @@ os.environ.setdefault("WP_USER", "test")
 os.environ.setdefault("WP_APP_PASS", "test")
 """Zone de couverture : Ariège + Midi-Pyrénées, catégorie Ariège."""
 from bot import detect_zone, detect_local_category, detect_preferred_category
+from bot import is_already_published, normalize_text
 
 
 def test_ariege():
@@ -67,3 +68,15 @@ def test_fusillade_est_fait_divers():
     from bot import est_fait_divers
 
     assert est_fait_divers("Fusillade à Toulouse", "Deux blessés.")
+
+
+def test_recheck_doublon_dents():
+    # Cas réel du 21/12/2026 : deux runs chevauchants, titres quasi identiques.
+    existing = [normalize_text("Deux dents perdues en match : un dentiste intervient")]
+    assert is_already_published(
+        "Deux dents perdues en match, dentiste intervient dimanche", existing
+    )
+    assert is_already_published(
+        "Deux dents perdues en plein match, un dentiste réalise une intervention insolite un dimanche",
+        existing,
+    )
