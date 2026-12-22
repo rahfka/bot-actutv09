@@ -30,9 +30,11 @@ def test_note_qualite_article_faible():
     assert note < 50
 
 
-def test_carte_contient_note_et_lien():
+def test_carte_sans_note_publique():
+    # La note sert au tri, elle ne doit jamais s'afficher publiquement
+    # (constat du contrôle qualité du 22/12/2026).
     card = bot._fd_best_card(_post(), 87.0)
-    assert "Note SEO 87/100" in card
+    assert "Note SEO" not in card
     assert "https://www.actutv09.fr/x/" in card
 
 
