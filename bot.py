@@ -489,9 +489,7 @@ def _fd_best_card(post: dict, note: float) -> str:
         '<div style="flex:1 1 220px;max-width:280px;border:1px solid #e5e7eb;'
         'border-radius:8px;overflow:hidden;background:#fff;">'
         f'<a href="{link}" style="text-decoration:none;color:inherit;">{img_html}'
-        f'<div style="padding:12px;"><strong>{title}</strong>'
-        f'<div style="margin-top:6px;font-size:13px;color:#6b7280;">Note SEO {note:.0f}/100</div>'
-        "</div></a></div>"
+        f'<div style="padding:12px;"><strong>{title}</strong></div></a></div>'
     )
 
 
