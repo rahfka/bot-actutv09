@@ -272,6 +272,34 @@ def daily_quota_remaining(monde_today: int, local_today: int) -> dict:
     }
 
 
+def quota_cible_cumulee(hour: int) -> int:
+    """Articles quota (Monde+local, cible 4) attendus au plus à cette heure.
+
+    Audit 23/12 : 7 articles en 42 min le matin puis trou de 3h47.
+    Étalement 7h-22h : 1 avant 10h, 2 avant 13h, 3 avant 16h, 4 ensuite.
+    """
+    if hour < 10:
+        return 1
+    if hour < 13:
+        return 2
+    if hour < 16:
+        return 3
+    return MONDE_DAILY_TARGET + LOCAL_DAILY_TARGET
+
+
+def budget_publication_run(hour: int, quota_publies: int, fd_publies: int = 0) -> dict:
+    """Plafond par run : jamais de rafale, rattrapage en fin de journée.
+
+    Faits divers : 1 par run avant 20h (important mais étalé), 2 ensuite.
+    Quota : borné par la cible cumulée de l'heure. Total run <= 2 avant
+    20h, <= 3 ensuite pour rattraper un retard sans rafale matinale.
+    """
+    fd_max = 1 if hour < 20 else 2
+    quota_max = max(0, quota_cible_cumulee(hour) - quota_publies)
+    total_max = 2 if hour < 20 else 3
+    return {"fd_max": fd_max, "quota_max": quota_max, "total_max": total_max}
+
+
 def quotas_snapshot(monde_today: int, local_today: int, faits_divers_today: int = 0) -> dict:
     """État des quotas du jour pour l'affichage brainbot."""
     return {
@@ -939,20 +967,39 @@ def dedupe_paragraphs(html_content: str) -> str:
     une phrase courte peut légitimement revenir.
     """
     soup = BeautifulSoup(html_content or "", "html.parser")
-    seen: set[str] = set()
+    seen: list[set[str]] = []
     removed = 0
     for p in soup.find_all("p"):
         key = normalize_text(p.get_text(" ", strip=True))
         if len(key) < 40:
             continue
-        if key in seen:
+        tokens = set(key.split())
+        # Quasi-doublon (audit 23/12) : même paragraphe à quelques mots près.
+        if any(tokens and len(tokens & old) / min(len(tokens), len(old)) >= 0.85 for old in seen):
             p.decompose()
             removed += 1
         else:
-            seen.add(key)
+            seen.append(tokens)
     if removed:
         print(f"    [Anti-doublon] {removed} paragraphe(s) dupliqué(s) retiré(s).")
     return str(soup)
+
+
+_MOTS_PENDANTS = {"la","le","les","de","du","des","en","a","au","aux","pour","par","sur","et","qui","que","dans","avec","chez","sous","entre","vers","un","une"}
+
+
+def intro_tronquee(html_content: str) -> bool:
+    """Intro coupée en pleine phrase (« qui souligne la. », audit 23/12)."""
+    soup = BeautifulSoup(html_content or "", "html.parser")
+    first = soup.find("p")
+    if not first:
+        return True
+    text = first.get_text(" ", strip=True)
+    words = re.split(r"[^a-z0-9]+", normalize_text(text))
+    words = [w for w in words if w]
+    if len(words) < 8:
+        return True
+    return words[-1] in _MOTS_PENDANTS
 
 
 def ensure_seo_structure_and_keyword(
@@ -1745,6 +1792,8 @@ def rewrite_article_seo(
     # commentant l'absence d'information est du remplissage, pas une
     # actualité. Rejeté ici, avant image et publication ; le candidat
     # suivant prend la place (publish_first_valid).
+    if intro_tronquee(body_html):
+        raise ValueError("Article rejeté : introduction tronquée en pleine phrase.")
     remplissage = compter_phrases_remplissage(body_html)
     if remplissage >= SEUIL_REMPLISSAGE:
         raise ValueError(
@@ -2715,7 +2764,7 @@ def upload_unsplash_image(keyword, alt_description: str, is_world: bool = False,
         print(f"    [Erreur téléchargement image Unsplash] {e}")
         return None, ""
 
-    filename = "actu-monde.jpg" if is_world else "actu-ariege.jpg"
+    filename = f"actu-{str(photo.get('id') or 'photo')}.jpg"
     wp_media_headers = {
         **HEADERS_WP,
         "Content-Disposition": f"attachment; filename={filename}",
@@ -3009,6 +3058,10 @@ def collect_ranked_candidates(
                 print(f"    [Ignoré - hors zone de couverture] {clean_title}")
                 continue
 
+            if forced_category == "Faits divers" and not est_fait_divers(clean_title, clean_summary):
+                print(f"    [Ignoré - pas un fait divers] {clean_title}")
+                continue
+
             seen_norm_titles.add(norm_title)
             candidates.append({
                 "title": clean_title,
@@ -3044,7 +3097,7 @@ def categories_for_article(
     zone = detect_zone(title, summary)
     geo = "Ariège" if zone == "ariege" else "Midi pyrénées"
     cats = [geo]
-    if cat_name == "Faits divers":
+    if cat_name == "Faits divers" and est_fait_divers(title, summary):
         cats.append("Faits Divers")
     elif cat_name == "Société":
         cats.append("Société")
@@ -3063,10 +3116,25 @@ _FD_MARKERS = (
 )
 
 
+_FD_EXCLUSIONS = (
+    "hommage", "rendez vous festif", "fete", "festival", "formation des elus",
+    "recompense", "distinction", "vacances", "circulation nationale",
+    "sainte barbe", "ceremonie", "inauguration", "anniversaire",
+)
+_FD_FORTS = ("accident", "incendie", "agress", "cambriol", "braquage", "fusillade", "meurtre", "homicide", "noyade", "collision", "explosion", "blesse", "decede", "interpelle", "garde a vue")
+
+
 def est_fait_divers(title: str, summary: str) -> bool:
-    """Vrai si le sujet relève des faits divers (mots-clés du genre)."""
+    """Vrai si fait divers réel, pas fourre-tout (audit 23/12 : ~5/10 faux).
+
+    Un hommage, une fête, une formation ou une récompense n'est pas un
+    fait divers, même si pompiers/gendarmes sont cités ; seul un marqueur
+    fort (accident, incendie, agression…) fait exception.
+    """
     norm = re.sub(r"[^a-z0-9]+", " ", normalize_text(f"{title} {summary}")).strip()
     padded = f" {norm} "
+    if any(f" {m}" in padded for m in _FD_EXCLUSIONS) and not any(f" {m}" in padded for m in _FD_FORTS):
+        return False
     return any(f" {m}" in padded for m in _FD_MARKERS)
 
 
@@ -3113,20 +3181,29 @@ def publish_candidate(
                     tag_ids.append(t_id)
 
         focus_keyword = article["focus_keyword"]
-        media_alt = f"{focus_keyword} — {article['titre_seo']}"
+        media_alt = f"Illustration : {article['titre_seo']}"
+        # Pas d'image générique de repli : mieux vaut aucune image à la
+        # une qu'une photo fausse/réutilisée (audit 23/12).
         media_id, media_url = upload_unsplash_image(
             article.get("mots_cles_photo") or article["mot_cle_photo"],
             media_alt,
             is_world=is_world,
+            allow_fallback=False,
         )
 
         assert len(final_title) <= MAX_TITLE_LEN, f"Titre trop long : {len(final_title)}"
 
+        source_link = str(item.get("link") or "").strip()
+        date_fr = datetime.now(PARIS_TZ).strftime("%d/%m/%Y")
+        footer = f'<p><em>Publié le {date_fr} par Actu TV 09.</em></p>'
+        if source_link.startswith("http"):
+            footer = f'<p><em>Publié le {date_fr} par Actu TV 09. <a href="{source_link}" rel="noopener" target="_blank">Source de l\'information</a>.</em></p>'
+        contenu_final = article["contenu_html"] + footer
         post_data = {
             "title": final_title,
             "slug": article["slug_url"],
             "excerpt": article["meta_description"],
-            "content": article["contenu_html"],
+            "content": contenu_final,
             "status": "publish",
             "categories": cat_ids,
             "tags": tag_ids,
@@ -3149,6 +3226,14 @@ def publish_candidate(
                 headers=HEADERS_WP,
                 timeout=15,
             )
+            slug_res = requests.get(
+                f"{WP_URL}/wp-json/wp/v2/posts",
+                params={"slug": article.get("slug_url", ""), "status": "any", "_fields": "id,slug"},
+                auth=WP_AUTH, headers=HEADERS_WP, timeout=15,
+            )
+            if slug_res.status_code == 200 and slug_res.json():
+                print(f"    [Ignoré - slug déjà pris, éviterait un -2] {article.get('slug_url')}")
+                return None, None, False, "doublon"
             if fresh.status_code == 200:
                 fresh_titles = [
                     normalize_text(
@@ -3190,10 +3275,10 @@ def publish_candidate(
             final_content = re.sub(
                 r'<script type="application/ld\+json">.*?</script>',
                 updated_html,
-                article["contenu_html"],
+                contenu_final,
                 flags=re.DOTALL,
             )
-            if post_id and final_content != article["contenu_html"]:
+            if post_id and final_content != contenu_final:
                 requests.post(
                     f"{WP_URL}/wp-json/wp/v2/posts/{post_id}",
                     json={"content": final_content},
@@ -3352,7 +3437,9 @@ def run() -> None:
         prefer_faits_divers=True,
         forced_category="Faits divers",
     )
-    fd_published = publish_up_to(fd_candidates, FD_MAX_PER_RUN, existing_titles, recent_posts)
+    budget = budget_publication_run(datetime.now(PARIS_TZ).hour, monde_today + local_today)
+    print(f"    [Étalement] budget run : {budget}")
+    fd_published = publish_up_to(fd_candidates, min(FD_MAX_PER_RUN, budget["fd_max"], budget["total_max"]), existing_titles, recent_posts)
     _record(fd_published)
     # Les faits divers ne remplissent pas le quota local (voir comptage).
     faits_divers_today = len(fd_published)
@@ -3360,7 +3447,8 @@ def run() -> None:
     # 2. Remplir le quota local du jour (Ariège en priorité via les sources
     #    locales, puis Midi-Pyrénées).
     remaining = daily_quota_remaining(monde_today, local_today)
-    if remaining["local_restant"] > 0:
+    quota_budget = max(0, min(budget["quota_max"], budget["total_max"] - len(fd_published)))
+    if remaining["local_restant"] > 0 and quota_budget > 0:
         local_candidates = collect_ranked_candidates(
             LOCAL_RSS_SOURCES,
             existing_titles,
@@ -3371,16 +3459,19 @@ def run() -> None:
             local_categories_only=True,
         )
         local_published = publish_up_to(
-            local_candidates, remaining["local_restant"], existing_titles, recent_posts
+            local_candidates, min(remaining["local_restant"], quota_budget), existing_titles, recent_posts
         )
         _record(local_published)
         local_today += len(local_published)
+    elif remaining["local_restant"] > 0:
+        print("    [Étalement] Local reporté au prochain créneau (anti-rafale).")
     else:
         print(f"    [Info Local] Quota local du jour déjà rempli ({local_today} article(s)).")
 
     # 3. L'article Monde du jour.
     remaining = daily_quota_remaining(monde_today, local_today)
-    if remaining["monde"]:
+    monde_budget = budget["total_max"] - len(published_items)
+    if remaining["monde"] and monde_budget > 0 and (monde_today + local_today) < quota_cible_cumulee(datetime.now(PARIS_TZ).hour):
         world_candidates = collect_ranked_candidates(
             WORLD_RSS_SOURCES,
             existing_titles,
@@ -3391,6 +3482,8 @@ def run() -> None:
         world_published = publish_up_to(world_candidates, 1, existing_titles, recent_posts)
         _record(world_published)
         monde_today += len(world_published)
+    elif remaining["monde"]:
+        print("    [Étalement] Monde reporté au prochain créneau (anti-rafale).")
     else:
         print("    [Info Monde] Quota Monde du jour déjà rempli.")
 
