@@ -56,6 +56,26 @@ def test_titre_prime_sur_extrait_pollue():
     assert zone == "ariege"
 
 
+def test_gentiles_hors_zone():
+    # Cas réel du 22/12/2026 : « Tajine brûle gravement un Nîmois » publié
+    # en Faits Divers, le gentilé échappant au marqueur « nimes ».
+    assert detect_zone("Tajine brûle gravement un Nîmois en drame conjugal", "") == "hors_zone"
+    assert detect_zone("Une Nîmoise blessée dans un accident", "") == "hors_zone"
+    assert detect_zone("Un Gardois interpellé après un cambriolage", "") == "hors_zone"
+    assert detect_zone("Une Montpelliéraine agressée en centre-ville", "") == "hors_zone"
+    assert detect_zone("Un Perpignanais condamné pour trafic", "") == "hors_zone"
+    assert detect_zone("Un Biterrois en garde à vue", "") == "hors_zone"
+    assert detect_zone("Une Carcassonnaise blessée sur la route", "") == "hors_zone"
+    assert detect_zone("Un Alésien recherché par les gendarmes", "") == "hors_zone"
+
+
+def test_fd_zone_acceptee():
+    # Faits divers de la zone Ariège + Midi-Pyrénées : toujours acceptés.
+    assert detect_zone("Collision mortelle à Toulouse", "") == "midi"
+    assert detect_zone("Incendie d'une maison à Foix", "") == "ariege"
+    assert detect_zone("Accident de la route à Pamiers", "") == "ariege"
+
+
 def test_lille_hors_zone():
     assert detect_zone("Deux jeunes tués à Lille par une fusillade", "") == "hors_zone"
 

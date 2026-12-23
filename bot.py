@@ -1259,6 +1259,14 @@ _HORS_ZONE_MARKERS = (
     "dordogne", "gard", "herault", "aude", "lozere", "montpellier",
     "nimes", "perpignan", "carcassonne", "beziers", "narbonne", "ales",
     "languedoc", "roussillon", "charente", "vienne",
+    # Gentilés des villes hors zone : « un Nîmois » (22/12/2026) passait
+    # en zone « inconnu » donc publiable en Faits Divers, le marqueur
+    # « nimes » ne matchant pas le gentilé.
+    "nimois", "nimoise", "gardois", "gardoise", "montpellierain",
+    "montpellieraine", "heraultais", "heraultaise", "perpignanais",
+    "perpignanaise", "biterrois", "biterroise", "carcassonnais",
+    "carcassonnaise", "audois", "audoise", "narbonnais", "narbonnaise",
+    "alesien", "alesienne", "lozerien", "lozerienne",
     "cantal", "correze", "cevennes", "aubrac", "massif central",
     "pau", "bearn", "pyrenees atlantiques", "agen", "lot et garonne",
     "lille", "nord", "pas de calais", "amiens", "reims", "strasbourg",
