@@ -46,13 +46,14 @@ TARGET_TITLE_MAX = 58
 MAX_META_LEN = 155
 MIN_ARTICLE_WORDS = 420
 
-# Objectifs éditoriaux quotidiens (jour de Paris) :
-# - 1 article Monde par jour ;
-# - 3 articles locaux (Ariège en priorité, puis Midi-Pyrénées) par jour ;
-# - les faits divers sont toujours publiés, même au-delà du quota local
-#   (plafond de sécurité par run pour éviter un déluge d'un coup).
+# Plafond dur quotidien (jour de Paris, décision utilisateur 24/12/2026) :
+# 4 articles publiés au total, dont 1 Monde maximum. Les 3 autres places
+# couvrent ensemble local, Faits divers, Société et toute autre catégorie :
+# aucune catégorie n'est exemptée du plafond.
+DAILY_TOTAL_MAX = 4
 MONDE_DAILY_TARGET = 1
-LOCAL_DAILY_TARGET = 3
+NON_MONDE_DAILY_MAX = 3
+LOCAL_DAILY_TARGET = NON_MONDE_DAILY_MAX
 FD_MAX_PER_RUN = 3
 
 ALLOWED_CATEGORIES = [
@@ -256,19 +257,22 @@ def paris_day_bounds_utc(now: datetime | None = None) -> tuple[str, str]:
     )
 
 
-def daily_quota_remaining(monde_today: int, local_today: int) -> dict:
-    """Ce qu'il reste à publier aujourd'hui (jour de Paris).
+def daily_quota_remaining(monde_today: int, non_monde_today: int) -> dict:
+    """Places restantes sous le plafond dur 4/jour dont Monde max 1.
 
-    - Monde : 1 article par jour.
-    - Local (Ariège / Midi-Pyrénées / Société / Faits divers) : 3 articles
-      par jour.
-    - Faits divers : toujours publiables, même quota local atteint — un fait
-      divers important ne doit pas attendre le lendemain.
+    non_monde_today compte toutes les publications du jour sans la
+    catégorie Monde (local, Faits divers, Société, manuelles...).
     """
+    total_today = monde_today + non_monde_today
+    total_restant = max(0, DAILY_TOTAL_MAX - total_today)
+    local_restant = min(
+        max(0, NON_MONDE_DAILY_MAX - non_monde_today), total_restant
+    )
     return {
-        "monde": monde_today < MONDE_DAILY_TARGET,
-        "local_restant": max(0, LOCAL_DAILY_TARGET - local_today),
-        "faits_divers": True,
+        "monde": monde_today < MONDE_DAILY_TARGET and total_restant > 0,
+        "local_restant": local_restant,
+        "faits_divers": local_restant > 0,
+        "total_restant": total_restant,
     }
 
 
@@ -284,19 +288,18 @@ def quota_cible_cumulee(hour: int) -> int:
         return 2
     if hour < 16:
         return 3
-    return MONDE_DAILY_TARGET + LOCAL_DAILY_TARGET
+    return DAILY_TOTAL_MAX
 
 
-def budget_publication_run(hour: int, quota_publies: int, fd_publies: int = 0) -> dict:
-    """Plafond par run : jamais de rafale, rattrapage en fin de journée.
+def budget_publication_run(hour: int, total_publies: int, fd_publies: int = 0) -> dict:
+    """Plafond par run : étalement 7h-22h, jamais de rafale.
 
-    Faits divers : 1 par run avant 20h (important mais étalé), 2 ensuite.
-    Quota : borné par la cible cumulée de l'heure. Total run <= 2 avant
-    20h, <= 3 ensuite pour rattraper un retard sans rafale matinale.
+    La cible cumulée borne le total du jour à l'heure du run (1 avant 10h,
+    2 avant 13h, 3 avant 16h, 4 ensuite), Faits divers inclus.
     """
-    fd_max = 1 if hour < 20 else 2
-    quota_max = max(0, quota_cible_cumulee(hour) - quota_publies)
-    total_max = 2 if hour < 20 else 3
+    quota_max = max(0, quota_cible_cumulee(hour) - total_publies)
+    fd_max = min(1 if hour < 20 else 2, quota_max)
+    total_max = min(2 if hour < 20 else 3, quota_max)
     return {"fd_max": fd_max, "quota_max": quota_max, "total_max": total_max}
 
 
@@ -306,6 +309,10 @@ def quotas_snapshot(monde_today: int, local_today: int, faits_divers_today: int 
         "monde": {"done": int(monde_today), "target": MONDE_DAILY_TARGET},
         "local": {"done": int(local_today), "target": LOCAL_DAILY_TARGET},
         "faits_divers": int(faits_divers_today),
+        "total": {
+            "done": int(monde_today) + int(local_today),
+            "target": DAILY_TOTAL_MAX,
+        },
     }
 
 
@@ -684,6 +691,104 @@ def count_posts_since(since_iso: str, category_id: int | None = None) -> int | N
     except Exception as e:
         print(f"    [Avertissement quota] {e}")
     return None
+
+
+def count_today_publications(since_iso: str) -> dict | None:
+    """Publications du jour (Paris) lues dans WordPress, ou None si illisible.
+
+    Compte toutes les publications depuis minuit Paris, réparties Monde /
+    non-Monde. None = compteur inconnu : l'appelant ne doit pas publier
+    (fail-closed), y compris si la catégorie Monde est introuvable ou si
+    la réponse est malformée.
+    """
+    try:
+        cat_res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/categories",
+            params={"per_page": 100, "_fields": "id,name"},
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=15,
+        )
+        if cat_res.status_code != 200 or not isinstance(cat_res.json(), list):
+            print(f"    [Avertissement quota] Catégories statut {cat_res.status_code}")
+            return None
+        monde_id = next(
+            (
+                c["id"]
+                for c in cat_res.json()
+                if isinstance(c, dict)
+                and normalize_text(str(c.get("name", ""))) == "monde"
+                and isinstance(c.get("id"), int)
+            ),
+            None,
+        )
+        if monde_id is None:
+            print("    [Avertissement quota] Catégorie Monde introuvable")
+            return None
+        fd_id = next(
+            (
+                c["id"]
+                for c in cat_res.json()
+                if isinstance(c, dict)
+                and normalize_text(str(c.get("name", ""))) == "faits divers"
+                and isinstance(c.get("id"), int)
+            ),
+            None,
+        )
+        res = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/posts",
+            params={
+                "after": since_iso,
+                "per_page": 100,
+                "status": "publish",
+                "_fields": "id,categories",
+            },
+            auth=WP_AUTH,
+            headers=HEADERS_WP,
+            timeout=15,
+        )
+        if res.status_code != 200 or not isinstance(res.json(), list):
+            print(f"    [Avertissement quota] Statut {res.status_code}")
+            return None
+        monde = 0
+        faits_divers = 0
+        for post in res.json():
+            if not isinstance(post, dict) or not isinstance(
+                post.get("categories"), list
+            ):
+                print("    [Avertissement quota] Réponse articles malformée")
+                return None
+            if monde_id in post["categories"]:
+                monde += 1
+            if fd_id is not None and fd_id in post["categories"]:
+                faits_divers += 1
+        total = len(res.json())
+        return {
+            "total": total,
+            "monde": monde,
+            "non_monde": total - monde,
+            "faits_divers": faits_divers,
+        }
+    except Exception as e:
+        print(f"    [Avertissement quota] {e}")
+        return None
+
+
+def publication_autorisee(counts: dict | None, is_monde: bool) -> bool:
+    """Vrai seulement si le plafond dur laisse une place à cette catégorie."""
+    if not isinstance(counts, dict):
+        return False
+    try:
+        total = int(counts["total"])
+        monde = int(counts["monde"])
+        non_monde = int(counts["non_monde"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if total >= DAILY_TOTAL_MAX:
+        return False
+    if is_monde:
+        return monde < MONDE_DAILY_TARGET
+    return non_monde < NON_MONDE_DAILY_MAX
 
 
 def _orchestrator_headers() -> dict[str, str]:
@@ -2177,50 +2282,6 @@ def _meta_description_defectueuse(description: str) -> bool:
     return False
 
 
-def count_local_quota_posts(since_iso: str) -> int | None:
-    """Articles locaux du jour comptant pour le quota (hors faits divers).
-
-    Depuis la double catégorisation (géographie + Faits Divers), compter
-    par catégorie compterait les faits divers dans le quota local alors
-    qu'ils sont publiés au-delà. On relit donc les articles du jour et on
-    compte ceux qui portent une catégorie géographique sans Faits Divers.
-    """
-    try:
-        res = requests.get(
-            f"{WP_URL}/wp-json/wp/v2/posts",
-            params={
-                "after": since_iso,
-                "per_page": 100,
-                "_fields": "id,categories",
-            },
-            auth=WP_AUTH,
-            headers=HEADERS_WP,
-            timeout=20,
-        )
-        if res.status_code != 200:
-            return None
-        cat_res = requests.get(
-            f"{WP_URL}/wp-json/wp/v2/categories",
-            params={"per_page": 50, "_fields": "id,name"},
-            auth=WP_AUTH,
-            headers=HEADERS_WP,
-            timeout=20,
-        )
-        if cat_res.status_code != 200:
-            return None
-        ids_par_nom = {c["name"]: c["id"] for c in cat_res.json()}
-        geo_ids = {ids_par_nom.get("Ariège"), ids_par_nom.get("Midi pyrénées")}
-        fd_id = ids_par_nom.get("Faits Divers")
-        count = 0
-        for post in res.json():
-            cats = set(post.get("categories") or [])
-            if cats & geo_ids and fd_id not in cats:
-                count += 1
-        return count
-    except Exception:
-        return None
-
-
 def _categories_cibles_reclassement(
     zone: str, actuelles: set[str], fait_divers: bool
 ) -> set[str] | None:
@@ -3250,6 +3311,22 @@ def publish_candidate(
         except Exception as e:
             print(f"    [Recheck doublon impossible : {e}]")
 
+        # Plafond dur revérifié dans WordPress juste avant publication :
+        # un run qui se chevauche ou une publication manuelle entre-temps
+        # ne doit pas faire dépasser 4/jour (Monde max 1, autres max 3).
+        # Compteur illisible = refus (fail-closed).
+        day_start_iso, _ = paris_day_bounds_utc()
+        counts = count_today_publications(day_start_iso)
+        is_monde = any(
+            normalize_text(str(c)) == "monde" for c in cat_names
+        )
+        if not publication_autorisee(counts, is_monde):
+            print(
+                f"    [Plafond journalier] Publication refusée "
+                f"(compteur WP : {counts}, Monde={is_monde}) : {final_title}"
+            )
+            return None, None, False, "plafond_journalier"
+
         res = requests.post(
             f"{WP_URL}/wp-json/wp/v2/posts",
             json=post_data,
@@ -3384,34 +3461,28 @@ def run() -> None:
         )
         return
 
-    # Quotas journaliers (jour de Paris) : un run répété ou décalé ne republie
-    # pas ce qui est déjà paru aujourd'hui. Quota inconnu (None) = pas de publication.
-    # Objectifs : 1 Monde + 3 locaux (Ariège / Midi-Pyrénées) par jour ;
-    # les faits divers sont toujours publiés, même quota local atteint.
+    # Plafond dur journalier (jour de Paris) : 4 publications au total,
+    # dont Monde max 1 ; local/Faits divers/Société/autres max 3 ensemble.
+    # Compteur WordPress illisible (None) = aucune publication.
     day_start_iso, _afternoon_start_iso = paris_day_bounds_utc()
-    world_cat_id = get_or_create_category("Monde")
-    monde_today = count_posts_since(day_start_iso, world_cat_id)
-    total_today = count_posts_since(day_start_iso)
-    if monde_today is None or total_today is None:
+    counts = count_today_publications(day_start_iso)
+    if counts is None:
         print("    [Quota] Comptage impossible (API WordPress) : publication suspendue par prudence.")
         report_to_orchestrator(
             "error",
-            "Quota journalier invérifiable (API WordPress) : publication suspendue pour éviter les doublons.",
+            "Plafond journalier invérifiable (API WordPress) : publication suspendue (fail-closed).",
             {"slot": slot, "published_count": 0, "executed_commands": command_names},
         )
         return
-    # Le quota local compte les articles géographiques hors faits divers :
-    # depuis la double catégorisation, un fait divers porte aussi sa
-    # catégorie géographique sans pour autant remplir le quota.
-    local_today = count_local_quota_posts(day_start_iso)
-    if local_today is None:
-        print("    [Quota] Comptage local impossible (API WordPress) : publication suspendue par prudence.")
-        report_to_orchestrator(
-            "error",
-            "Quota local invérifiable (API WordPress) : publication suspendue pour éviter les doublons.",
-            {"slot": slot, "published_count": 0, "executed_commands": command_names},
-        )
-        return
+    monde_today = counts["monde"]
+    local_today = counts["non_monde"]
+    total_today = counts["total"]
+    faits_divers_today = counts["faits_divers"]
+    print(
+        f"    [Plafond journalier] {total_today}/{DAILY_TOTAL_MAX} publié(s) "
+        f"(Monde {monde_today}/{MONDE_DAILY_TARGET}, "
+        f"autres {local_today}/{NON_MONDE_DAILY_MAX})"
+    )
 
     existing_titles = get_already_published_titles()
     recent_posts = get_recent_posts_for_internal_linking()
@@ -3427,8 +3498,7 @@ def run() -> None:
             if ok:
                 indexnow_success_count += 1
 
-    # 1. Faits divers d'abord, toujours : un fait divers Ariège/Midi-Pyrénées
-    #    ne doit pas attendre le lendemain, même si le quota local est rempli.
+    # 1. Faits divers d'abord, dans les 3 places non-Monde du plafond dur.
     fd_candidates = collect_ranked_candidates(
         FAITS_DIVERS_RSS_SOURCES,
         existing_titles,
@@ -3437,12 +3507,20 @@ def run() -> None:
         prefer_faits_divers=True,
         forced_category="Faits divers",
     )
-    budget = budget_publication_run(datetime.now(PARIS_TZ).hour, monde_today + local_today)
+    budget = budget_publication_run(datetime.now(PARIS_TZ).hour, total_today)
     print(f"    [Étalement] budget run : {budget}")
-    fd_published = publish_up_to(fd_candidates, min(FD_MAX_PER_RUN, budget["fd_max"], budget["total_max"]), existing_titles, recent_posts)
+    remaining = daily_quota_remaining(monde_today, local_today)
+    fd_published = publish_up_to(
+        fd_candidates,
+        min(FD_MAX_PER_RUN, budget["fd_max"], budget["total_max"], remaining["local_restant"]),
+        existing_titles,
+        recent_posts,
+    )
     _record(fd_published)
-    # Les faits divers ne remplissent pas le quota local (voir comptage).
-    faits_divers_today = len(fd_published)
+    # Les faits divers consomment une place non-Monde du plafond dur.
+    faits_divers_today += len(fd_published)
+    local_today += len(fd_published)
+    total_today += len(fd_published)
 
     # 2. Remplir le quota local du jour (Ariège en priorité via les sources
     #    locales, puis Midi-Pyrénées).
@@ -3463,10 +3541,11 @@ def run() -> None:
         )
         _record(local_published)
         local_today += len(local_published)
+        total_today += len(local_published)
     elif remaining["local_restant"] > 0:
         print("    [Étalement] Local reporté au prochain créneau (anti-rafale).")
     else:
-        print(f"    [Info Local] Quota local du jour déjà rempli ({local_today} article(s)).")
+        print(f"    [Info Local] Places non-Monde du jour déjà remplies ({local_today}/{NON_MONDE_DAILY_MAX}).")
 
     # 3. L'article Monde du jour.
     remaining = daily_quota_remaining(monde_today, local_today)
@@ -3482,6 +3561,7 @@ def run() -> None:
         world_published = publish_up_to(world_candidates, 1, existing_titles, recent_posts)
         _record(world_published)
         monde_today += len(world_published)
+        total_today += len(world_published)
     elif remaining["monde"]:
         print("    [Étalement] Monde reporté au prochain créneau (anti-rafale).")
     else:

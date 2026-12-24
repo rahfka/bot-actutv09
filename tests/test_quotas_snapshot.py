@@ -8,6 +8,7 @@ def test_snapshot():
     assert snap["monde"] == {"done": 1, "target": 1}
     assert snap["local"] == {"done": 2, "target": 3}
     assert snap["faits_divers"] == 1
+    assert snap["total"] == {"done": 3, "target": 4}
 
 
 def test_snapshot_defaut():

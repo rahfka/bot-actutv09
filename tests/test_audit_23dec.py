@@ -6,9 +6,9 @@ def test_etalement_anti_rafale():
     assert bot.quota_cible_cumulee(12) == 2
     assert bot.quota_cible_cumulee(15) == 3
     assert bot.quota_cible_cumulee(21) == 4
-    b = bot.budget_publication_run(7, quota_publies=0)
-    assert b["fd_max"] == 1 and b["quota_max"] == 1 and b["total_max"] == 2
-    b = bot.budget_publication_run(21, quota_publies=1)
+    b = bot.budget_publication_run(7, total_publies=0)
+    assert b["fd_max"] == 1 and b["quota_max"] == 1 and b["total_max"] == 1
+    b = bot.budget_publication_run(21, total_publies=1)
     assert b["quota_max"] == 3 and b["total_max"] == 3
 
 
