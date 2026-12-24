@@ -64,6 +64,7 @@ def test_daily_quota_remaining_debut_de_journee():
         "monde": True,
         "local_restant": 3,
         "faits_divers": True,
+        "total_restant": 4,
     }
 
 
@@ -72,19 +73,24 @@ def test_daily_quota_remaining_monde_deja_publie():
         "monde": False,
         "local_restant": 1,
         "faits_divers": True,
+        "total_restant": 1,
     }
 
 
-def test_daily_quota_remaining_quota_local_atteint_fd_toujours_ok():
-    # Quota local rempli (3) : plus de local classique, mais un fait divers
-    # reste toujours publiable.
+def test_daily_quota_remaining_plafond_dur_fd_non_exempte():
+    # 1 Monde + 3 autres = plafond dur 4 : même un fait divers est refusé.
     assert bot.daily_quota_remaining(1, 3) == {
         "monde": False,
         "local_restant": 0,
-        "faits_divers": True,
+        "faits_divers": False,
+        "total_restant": 0,
     }
-    # Au-delà du quota (faits divers supplémentaires) : jamais négatif.
-    assert bot.daily_quota_remaining(1, 5)["local_restant"] == 0
+    # 3 autres sans Monde : il ne reste que la place Monde.
+    assert bot.daily_quota_remaining(0, 3)["local_restant"] == 0
+    assert bot.daily_quota_remaining(0, 3)["monde"] is True
+    # Au-delà du plafond (ancien rythme) : jamais négatif, rien ne passe.
+    assert bot.daily_quota_remaining(1, 14)["total_restant"] == 0
+    assert bot.daily_quota_remaining(1, 14)["faits_divers"] is False
 
 
 # ----------------------------------------------------------------- SureRank
