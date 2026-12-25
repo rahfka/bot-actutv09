@@ -20,9 +20,15 @@ génération optionnelle, journal JSON, relecture humaine obligatoire.
 
 ## Usage shadow
 ```bash
-python jt_video.py --article article.json          # plan seul, 0 appel
+python jt_video.py                                  # article test intégré, plan seul
+python jt_video.py --execute                        # clip test réel (clé requise)
+python jt_video.py --article article.json          # vrai article, plan seul
 AGNES_API_KEY=… python jt_video.py --article article.json --execute
 ```
+Sans `--article`, un article de test intégré est utilisé (journal marqué
+`article_source: "test"`) : le workflow GitHub Actions manuel
+`python jt_video.py --execute` fonctionne donc tel quel pour le premier
+clip de validation.
 La clé se pose en secret GitHub `AGNES_API_KEY` (jamais en chat, jamais
 dans le code). Sans clé ou en cas d'échec : rien n'est généré/publié.
 

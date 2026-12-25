@@ -32,6 +32,17 @@ CLIP_SECONDS = 8          # dans la fourchette 4-12 s du modèle flash
 MAX_CLIPS = 4             # JT court : 4 x 8 s = 32 s max
 AI_DISCLOSURE = "Vidéo générée par intelligence artificielle à partir de l'article ci-dessus."
 
+# Article de test intégré : utilisé quand --article est absent, pour que
+# le workflow GitHub Actions manuel (`python jt_video.py --execute`)
+# fonctionne tel quel pour le premier clip de validation. Ce n'est pas
+# un vrai article : le journal le marque article_source="test".
+TEST_ARTICLE = {
+    "title": "Test JT vidéo ActuTV09",
+    "summary": "Ceci est un clip de test du journal vidéo ActuTV09 en Ariège.",
+    "source_url": "",
+    "category": "Test",
+}
+
 
 def build_plan(article: dict) -> dict:
     """Plan shadow : script parlé + prompts B-roll, aucun appel réseau."""
@@ -134,17 +145,26 @@ def run(article: dict, execute: bool, session=None) -> dict:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="JT vidéo ActuTV09 (shadow)")
-    parser.add_argument("--article", required=True, help="JSON {title, summary, source_url, category}")
+    parser.add_argument("--article", default=None,
+                        help="JSON {title, summary, source_url, category} ; "
+                             "absent = article de test intégré")
     parser.add_argument("--execute", action="store_true",
                         help="appeler réellement Agnes (défaut : plan seul)")
     parser.add_argument("--out", default="jt-video-journal.json")
     args = parser.parse_args(argv)
-    with open(args.article, encoding="utf-8") as fh:
-        article = json.load(fh)
+    if args.article:
+        with open(args.article, encoding="utf-8") as fh:
+            article = json.load(fh)
+        article_source = "file"
+    else:
+        article = dict(TEST_ARTICLE)
+        article_source = "test"
     try:
         journal = run(article, execute=args.execute)
+        journal["article_source"] = article_source
     except Exception as exc:  # fail-closed : journaliser, ne rien publier
-        journal = {"mode": "shadow", "publish": False, "error": str(exc)}
+        journal = {"mode": "shadow", "publish": False,
+                   "article_source": article_source, "error": str(exc)}
         with open(args.out, "w", encoding="utf-8") as fh:
             json.dump(journal, fh, ensure_ascii=False, indent=2)
         print(f"ÉCHEC shadow : {exc}", file=sys.stderr)
