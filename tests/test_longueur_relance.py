@@ -27,11 +27,14 @@ spec.loader.exec_module(bot)
 
 
 def _html(n_words: int) -> str:
-    words = " ".join(["mot"] * n_words)
+    # Paragraphes distincts : deux blocs identiques seraient supprimés
+    # par dedupe_paragraphs et le compte de mots chuterait sous le seuil.
+    words = " ".join(f"mot{i}" for i in range(n_words))
+    words2 = " ".join(f"terme{i}" for i in range(n_words))
     return (
         f"<p><strong>Faits divers Ariège : {words}</strong></p>"
         "<h2>L'essentiel à retenir</h2><ul><li>Point un.</li></ul>"
-        f"<h2>Déroulement des faits</h2><p>{words}</p>"
+        f"<h2>Déroulement des faits</h2><p>{words2}</p>"
     )
 
 

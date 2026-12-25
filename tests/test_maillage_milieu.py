@@ -9,8 +9,18 @@ from bot import insert_block_middle, ensure_seo_structure_and_keyword
 BLOCK = '<blockquote><em>À lire aussi : <a href="https://x">Titre</a></em></blockquote>'
 
 
+_TEXTES = [
+    "Les secours sont intervenus tôt ce matin dans le village ariégeois concerné par l'alerte.",
+    "Les habitants du quartier racontent une nuit agitée, entre sirènes et circulation déviée.",
+    "La mairie confirme que les services techniques restent mobilisés sur le terrain toute la journée.",
+    "Les gendarmes poursuivent leurs vérifications pour établir précisément le déroulement des faits.",
+    "Une cellule d'information a été ouverte pour répondre aux questions des familles du secteur.",
+    "La situation devrait revenir progressivement à la normale dans les prochaines heures selon la préfecture.",
+]
+
+
 def _article(n=6):
-    return "\n".join(f"<p>Paragraphe {i} du corps de l'article, assez long pour compter.</p>" for i in range(1, n + 1))
+    return "\n".join(f"<p>{_TEXTES[i]}</p>" for i in range(n))
 
 
 def test_insertion_au_milieu():
