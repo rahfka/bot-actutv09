@@ -31,6 +31,39 @@ AGNES_MODEL = "agnes-video-2.5-flash"
 CLIP_SECONDS = 8          # dans la fourchette 4-12 s du modèle flash
 MAX_CLIPS = 4             # JT court : 4 x 8 s = 32 s max
 AI_DISCLOSURE = "Vidéo générée par intelligence artificielle à partir de l'article ci-dessus."
+RETRY_STATUSES = {429, 500, 502, 503, 504}
+MAX_ATTEMPTS = 5          # 503 Agnes observé le 25/12 : réessayer, pas échouer
+RETRY_BASE_S = 10         # backoff exponentiel 10, 20, 40, 80 s (plafond 120)
+
+
+def _request_with_retry(call, sleep=time.sleep):
+    """Appel Agnes avec retry sur 429/5xx et erreurs réseau transitoires.
+
+    Respecte Retry-After si fourni. Toute autre erreur (4xx) échoue
+    immédiatement, fail-closed. Après MAX_ATTEMPTS, la dernière réponse
+    est renvoyée (raise_for_status lèvera) ou l'exception réseau relancée.
+    """
+    delay = RETRY_BASE_S
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            resp = call()
+        except requests.RequestException:
+            if attempt == MAX_ATTEMPTS:
+                raise
+            sleep(delay)
+            delay = min(delay * 2, 120)
+            continue
+        if resp.status_code not in RETRY_STATUSES or attempt == MAX_ATTEMPTS:
+            return resp
+        retry_after = (resp.headers or {}).get("Retry-After")
+        try:
+            wait = min(int(retry_after), 300) if retry_after else delay
+        except (TypeError, ValueError):
+            wait = delay
+        print(f"Agnes {resp.status_code}, nouvel essai {attempt + 1}/"
+              f"{MAX_ATTEMPTS} dans {wait}s", file=sys.stderr)
+        sleep(wait)
+        delay = min(delay * 2, 120)
 
 # Article de test intégré : utilisé quand --article est absent, pour que
 # le workflow GitHub Actions manuel (`python jt_video.py --execute`)
@@ -78,8 +111,8 @@ def build_plan(article: dict) -> dict:
     }
 
 
-def create_clip(session, api_key: str, clip: dict) -> str:
-    resp = session.post(
+def create_clip(session, api_key: str, clip: dict, sleep=time.sleep) -> str:
+    resp = _request_with_retry(lambda: session.post(
         f"{AGNES_BASE}/v1/videos",
         headers={"Authorization": f"Bearer {api_key}"},
         json={
@@ -92,7 +125,7 @@ def create_clip(session, api_key: str, clip: dict) -> str:
             "n": 1,
         },
         timeout=60,
-    )
+    ), sleep=sleep)
     resp.raise_for_status()
     data = resp.json()
     video_id = data.get("video_id") or data.get("id") or data.get("task_id")
@@ -105,12 +138,12 @@ def poll_clip(session, api_key: str, video_id: str,
               timeout_s: int = 900, sleep=time.sleep) -> dict:
     deadline = time.monotonic() + timeout_s
     while True:
-        resp = session.get(
+        resp = _request_with_retry(lambda: session.get(
             f"{AGNES_BASE}/agnesapi",
             headers={"Authorization": f"Bearer {api_key}"},
             params={"video_id": video_id, "model_name": AGNES_MODEL},
             timeout=60,
-        )
+        ), sleep=sleep)
         resp.raise_for_status()
         data = resp.json()
         status = (data.get("status") or "").lower()

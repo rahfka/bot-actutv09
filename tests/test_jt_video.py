@@ -38,11 +38,14 @@ def test_execute_sans_cle_refuse(monkeypatch):
 
 
 class FakeResp:
-    def __init__(self, data):
+    def __init__(self, data, status_code=200, headers=None):
         self._data = data
+        self.status_code = status_code
+        self.headers = headers or {}
 
     def raise_for_status(self):
-        pass
+        if self.status_code >= 400:
+            raise jt_video.requests.HTTPError(f"{self.status_code}")
 
     def json(self):
         return self._data
@@ -105,3 +108,49 @@ def test_main_execute_sans_cle_fail_closed(tmp_path, monkeypatch):
     journal = json.loads(out.read_text(encoding="utf-8"))
     assert journal["article_source"] == "test"
     assert "AGNES_API_KEY" in journal["error"]
+
+
+def test_retry_503_puis_succes(monkeypatch):
+    monkeypatch.setenv("AGNES_API_KEY", "test-key")
+    waits = []
+
+    class FlakySession(FakeSession):
+        def post(self, url, headers=None, json=None, timeout=None):
+            self.posts.append((url, json))
+            if len(self.posts) <= 2:
+                return FakeResp({}, status_code=503)
+            return FakeResp({"video_id": "v-ok"})
+
+    session = FlakySession()
+    clip = jt_video.build_plan(ARTICLE)["clips"][0]
+    assert jt_video.create_clip(session, "k", clip, sleep=waits.append) == "v-ok"
+    assert waits == [10, 20]
+
+
+def test_retry_503_persistant_fail_closed():
+    waits = []
+
+    class DownSession(FakeSession):
+        def post(self, url, headers=None, json=None, timeout=None):
+            self.posts.append((url, json))
+            return FakeResp({}, status_code=503, headers={"Retry-After": "7"})
+
+    session = DownSession()
+    clip = jt_video.build_plan(ARTICLE)["clips"][0]
+    with pytest.raises(jt_video.requests.HTTPError):
+        jt_video.create_clip(session, "k", clip, sleep=waits.append)
+    assert len(session.posts) == jt_video.MAX_ATTEMPTS
+    assert waits == [7] * (jt_video.MAX_ATTEMPTS - 1)
+
+
+def test_pas_de_retry_sur_4xx():
+    class BadSession(FakeSession):
+        def post(self, url, headers=None, json=None, timeout=None):
+            self.posts.append((url, json))
+            return FakeResp({}, status_code=401)
+
+    session = BadSession()
+    clip = jt_video.build_plan(ARTICLE)["clips"][0]
+    with pytest.raises(jt_video.requests.HTTPError):
+        jt_video.create_clip(session, "k", clip, sleep=lambda s: None)
+    assert len(session.posts) == 1
