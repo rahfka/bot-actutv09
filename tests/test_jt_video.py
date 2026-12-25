@@ -84,3 +84,24 @@ def test_clip_echoue_fail_closed(monkeypatch):
 
     with pytest.raises(RuntimeError):
         jt_video.run(ARTICLE, execute=True, session=FailSession())
+
+
+def test_main_sans_article_utilise_test(tmp_path):
+    out = tmp_path / "journal.json"
+    assert jt_video.main(["--out", str(out)]) == 0
+    import json
+    journal = json.loads(out.read_text(encoding="utf-8"))
+    assert journal["article_source"] == "test"
+    assert journal["publish"] is False
+    assert journal["executed"] is False
+    assert len(journal["clips"]) == 2
+
+
+def test_main_execute_sans_cle_fail_closed(tmp_path, monkeypatch):
+    monkeypatch.delenv("AGNES_API_KEY", raising=False)
+    out = tmp_path / "journal.json"
+    assert jt_video.main(["--execute", "--out", str(out)]) == 2
+    import json
+    journal = json.loads(out.read_text(encoding="utf-8"))
+    assert journal["article_source"] == "test"
+    assert "AGNES_API_KEY" in journal["error"]
