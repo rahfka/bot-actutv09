@@ -76,6 +76,12 @@ LOCAL_RSS_SOURCES = [
     "https://news.google.com/rss/search?q=Ax-les-Thermes+ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Midi+Pyrenees+Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
     "https://news.google.com/rss/search?q=Occitanie+Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    # Sujets utiles aux habitants (trafic local recherché, pas seulement
+    # l'actualité institutionnelle) : météo/circulation, santé/emploi/
+    # éducation, sport/culture. Mêmes filtres de zone ensuite.
+    "https://news.google.com/rss/search?q=(meteo+OR+vigilance+OR+neige+OR+circulation+OR+fermeture+OR+travaux)+Ariege+when:24h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=(sante+OR+hopital+OR+emploi+OR+recrutement+OR+ecole+OR+college+OR+lycee)+Ariege+when:48h&hl=fr&gl=FR&ceid=FR:fr",
+    "https://news.google.com/rss/search?q=(sport+OR+festival+OR+culture+OR+marche+OR+tourisme)+Ariege+when:48h&hl=fr&gl=FR&ceid=FR:fr",
 ]
 
 FAITS_DIVERS_RSS_SOURCES = [
@@ -210,6 +216,27 @@ LOW_IMPORTANCE_KEYWORDS = {
     "tapis rouge": -5,
 }
 
+
+# Utilité locale concrète (25/12/2026, priorité revenu ActuTV09) :
+# à volume constant (plafond 4/jour), les 3 places non-Monde doivent
+# aller aux sujets qu'un habitant cherche/partage — alerte, circulation,
+# santé, emploi, école, services, sport/culture du territoire — plutôt
+# qu'à la politique nationale sans ancrage local ni au clickbait.
+LOCAL_UTILITY_KEYWORDS = {
+    "vigilance": 5, "alerte meteo": 5, "neige": 4, "verglas": 4,
+    "circulation": 4, "fermeture": 4, "deviation": 4, "coupure": 4,
+    "travaux": 3, "recrutement": 4, "embauche": 4, "emploi": 3,
+    "hopital": 4, "urgences": 4, "medecin": 3, "pharmacie": 3,
+    "ecole": 3, "college": 3, "lycee": 3, "cantine": 3, "transport scolaire": 4,
+    "aide": 2, "subvention": 3, "logement": 3, "eau potable": 4,
+    "dechets": 3, "marche": 2, "festival": 3, "concert": 2,
+    "sport": 2, "rugby": 3, "football": 2, "tourisme": 2,
+    "ouverture": 3, "inauguration": 2, "nouveau service": 4,
+}
+CLICKBAIT_MARKERS = (
+    "vous ne devinerez", "incroyable mais vrai", "ca va vous surprendre",
+    "le secret", "choquant", "insolite", "buzz", "viral",
+)
 
 # Fenêtres de rattrapage (heure de Paris, [début, fin[) : GitHub Actions décale
 # ses tâches planifiées, parfois de plusieurs heures. Le bot publie donc ce qui
@@ -1135,7 +1162,7 @@ def ensure_seo_structure_and_keyword(
         block = existing.group(0)
         content = (content[: existing.start()] + content[existing.end():]).strip()
     elif recent_posts:
-        chosen = recent_posts[0]
+        chosen = _best_internal_link(recent_posts, f"{kw} {meta_description}") or recent_posts[0]
         block = (
             f'<blockquote><em>À lire aussi : <a href="{chosen["link"]}">{chosen["title"]}</a></em></blockquote>'
         )
@@ -1525,6 +1552,22 @@ def score_entry_importance(
     if len(summary) > 160:
         score += 1
 
+    if not is_world:
+        for kw, pts in LOCAL_UTILITY_KEYWORDS.items():
+            if kw in norm:
+                score += pts
+        # Ancrage géographique explicite : un sujet local sans lieu
+        # identifiable ne sert ni le lecteur ni le référencement local.
+        zone = detect_zone(title, summary)
+        if zone == "ariege":
+            score += 6
+        elif zone == "midi":
+            score += 3
+        elif zone == "inconnu":
+            score -= 8
+        if any(m in norm for m in CLICKBAIT_MARKERS):
+            score -= 6
+
     return score
 
 
@@ -1575,7 +1618,7 @@ def get_recent_posts_for_internal_linking() -> list[dict]:
     try:
         res = requests.get(
             f"{WP_URL}/wp-json/wp/v2/posts",
-            params={"per_page": 5, "status": "publish"},
+            params={"per_page": 20, "status": "publish"},
             auth=WP_AUTH,
             headers=HEADERS_WP,
             timeout=15,
@@ -3059,6 +3102,57 @@ def _world_diversity_penalty(title: str, summary: str, existing_titles: list[str
     return 6 if recent >= 2 else 0
 
 
+_LOCAL_TOPICS = {
+    "meteo": ("meteo", "neige", "vigilance", "tempete", "inondation", "canicule"),
+    "circulation": ("circulation", "route", "rn20", "travaux", "accident"),
+    "sante": ("hopital", "sante", "medecin", "urgences"),
+    "education": ("ecole", "college", "lycee", "education"),
+    "emploi-economie": ("emploi", "entreprise", "usine", "recrutement", "economie"),
+    "sport-culture": ("sport", "rugby", "football", "festival", "culture", "concert"),
+    "faits-divers": ("gendarmerie", "pompiers", "incendie", "tribunal", "agression"),
+}
+
+
+def _local_topic(title: str, summary: str = "") -> str | None:
+    norm = normalize_text(f"{title} {summary}")
+    for topic, markers in _LOCAL_TOPICS.items():
+        if any(m in norm for m in markers):
+            return topic
+    return None
+
+
+def _local_diversity_penalty(title: str, summary: str, existing_titles: list[str]) -> int:
+    """Pénalité si le thème local domine déjà les titres récents.
+
+    Même principe que la diversité Monde : à 3 places locales/jour,
+    trois articles météo ou trois faits divers d'affilée appauvrissent
+    la rubrique et le trafic. Pénalité, pas interdiction : une vraie
+    alerte garde un score élevé malgré elle.
+    """
+    topic = _local_topic(title, summary)
+    if not topic:
+        return 0
+    recent = sum(1 for t in existing_titles if _local_topic(t) == topic)
+    return 6 if recent >= 2 else 0
+
+
+def _best_internal_link(recent_posts: list[dict], context: str) -> dict | None:
+    """Article récent le plus proche du sujet, pas simplement le dernier.
+
+    Un lien « À lire aussi » pertinent retient le lecteur et transmet
+    un signal thématique ; le dernier article publié, souvent hors
+    sujet, ne fait ni l'un ni l'autre.
+    """
+    if not recent_posts:
+        return None
+    ctx = set(re.findall(r"[a-z0-9]{4,}", normalize_text(context)))
+    if not ctx:
+        return recent_posts[0]
+    def overlap(post: dict) -> int:
+        return len(ctx & set(re.findall(r"[a-z0-9]{4,}", normalize_text(post.get("title", "")))))
+    return max(recent_posts, key=overlap)
+
+
 def collect_ranked_candidates(
     sources: list[str],
     existing_titles: list[str],
@@ -3114,6 +3208,12 @@ def collect_ranked_candidates(
                 if penalty:
                     importance_score -= penalty
                     print(f"    [Monde - diversité] Sujet déjà dominant, score -{penalty} : {clean_title}")
+
+            if not is_world:
+                penalty = _local_diversity_penalty(clean_title, clean_summary, existing_titles)
+                if penalty:
+                    importance_score -= penalty
+                    print(f"    [Local - diversité] Thème déjà dominant, score -{penalty} : {clean_title}")
 
             if not is_world and detect_zone(clean_title, clean_summary) == "hors_zone":
                 print(f"    [Ignoré - hors zone de couverture] {clean_title}")
