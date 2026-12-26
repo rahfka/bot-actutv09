@@ -1088,6 +1088,213 @@ def compter_phrases_remplissage(html_content: str) -> int:
     )
     return sum(plain.count(phrase) for phrase in _PHRASES_REMPLISSAGE)
 
+# --- Anti-plagiat : reformulation originale stricte (26/12/2026) --------
+# Le prompt impose de ne reprendre aucune suite de plus de 6 mots de la
+# source, mais une consigne ne suffit pas : un modèle peut recopier une
+# phrase entière sans le signaler. Avant publication, l'article généré
+# (titre + méta + corps, FAQ comprise quand il y en a une) est donc
+# comparé au texte source effectivement fourni au modèle (titre source +
+# résumé RSS + extrait de page récupéré) par n-grammes de mots
+# normalisés (minuscules, sans accents ni ponctuation : recopier en
+# changeant la casse ou les accents ne contourne pas le contrôle).
+# Blocage fail-closed, après une relance de réécriture unique, si :
+#   - la plus longue suite de mots commune dépasse 12 mots (une phrase
+#     source recopiée ; seule une citation courte entre guillemets,
+#     12 mots maximum, est exclue du contrôle) ; ou
+#   - au moins 2 suites distinctes d'au moins 10 mots sont communes
+#     (deux coïncidences génériques de cette longueur sont improbables) ;
+#   - plus de 4 % des mots de l'article sont couverts par des
+#     7-grammes présents dans la source (copie diffuse par morceaux).
+# Une suite générique isolée (« les pompiers sont intervenus sur les
+# lieux ») reste tolérée : les seuils visent la copie, pas les
+# tournures banales ni les noms propres, dates et chiffres isolés.
+# Si le texte source fourni au modèle est trop court pour juger
+# (résumé RSS seul, extraction de page en échec), le contrôle est
+# déclaré limité dans les logs et ne bloque pas : il porte sur ce que
+# le modèle a vu, qui est la surface de copie réelle.
+PLAGIAT_NGRAM_MOTS = 7
+PLAGIAT_SUITE_MAX_MOTS = 12
+PLAGIAT_SUITE_LONGUE_MOTS = 10
+PLAGIAT_SUITES_LONGUES_MAX = 1
+PLAGIAT_PART_MAX = 0.04
+PLAGIAT_CITATION_MAX_MOTS = 12
+PLAGIAT_SOURCE_MIN_MOTS = 30
+
+
+def _tokens_comparaison(texte: str) -> list[str]:
+    """Mots normalisés pour comparaison (accents/casse/ponctuation ôtés)."""
+    return re.findall(r"[a-z0-9]+", normalize_text(texte or ""))
+
+
+def _sans_citations_courtes(texte: str) -> str:
+    """Retire les citations entre guillemets de 12 mots maximum.
+
+    C'est la seule reprise littérale autorisée par le prompt, à
+    condition d'être attribuée nommément à la personne citée. Une
+    citation plus longue reste dans le texte comparé et fera dépasser
+    le seuil de suite commune.
+    """
+
+    def _remplacer(match: re.Match) -> str:
+        contenu = match.group(1)
+        if len(_tokens_comparaison(contenu)) <= PLAGIAT_CITATION_MAX_MOTS:
+            return " "
+        return match.group(0)
+
+    texte = re.sub(r"«([^»]{1,400})»", _remplacer, texte or "")
+    texte = re.sub(r"[“\"]([^”\"]{1,400})[”\"]", _remplacer, texte)
+    return texte
+
+
+def _texte_article_comparable(html_ou_texte: str) -> str:
+    """Texte comparable d'un article : sans balises, sans le bloc de
+    maillage interne (« À lire aussi », titres de nos propres articles),
+    sans scripts, sans citations courtes entre guillemets."""
+    soup = BeautifulSoup(html_ou_texte or "", "html.parser")
+    for tag in soup(["script", "style"]):
+        tag.decompose()
+    for blockquote in soup.find_all("blockquote"):
+        if "lire aussi" in normalize_text(blockquote.get_text(" ", strip=True)):
+            blockquote.decompose()
+    return _sans_citations_courtes(soup.get_text(" ", strip=True))
+
+
+def _ngrammes(tokens: list[str], n: int) -> set[tuple[str, ...]]:
+    if n <= 0 or len(tokens) < n:
+        return set()
+    return {tuple(tokens[i : i + n]) for i in range(len(tokens) - n + 1)}
+
+
+def _plus_longue_suite_commune(article: list[str], source: list[str]) -> int:
+    """Longueur (en mots) de la plus longue suite commune exacte."""
+    borne = min(len(article), len(source))
+    if not borne:
+        return 0
+    bas, haut = 0, borne + 1  # bas = longueur commune prouvée, haut = exclue
+    while bas + 1 < haut:
+        milieu = (bas + haut) // 2
+        if _ngrammes(article, milieu) & _ngrammes(source, milieu):
+            bas = milieu
+        else:
+            haut = milieu
+    return bas
+
+
+def _segments_communs(article: list[str], source: list[str], n: int) -> list[tuple[int, int]]:
+    """Segments (début, fin exclue) de l'article présents tels quels
+    dans la source, pour des suites d'au moins n mots. Deux débuts
+    consécutifs prolongent le même segment ; un trou en ouvre un autre."""
+    source_ngrammes = _ngrammes(source, n)
+    segments: list[tuple[int, int]] = []
+    debut = None
+    dernier_debut = None
+    for i in range(max(0, len(article) - n + 1)):
+        if tuple(article[i : i + n]) not in source_ngrammes:
+            continue
+        if debut is None:
+            debut = dernier_debut = i
+        elif i == dernier_debut + 1:
+            dernier_debut = i
+        else:
+            segments.append((debut, dernier_debut + n))
+            debut = dernier_debut = i
+    if debut is not None:
+        segments.append((debut, dernier_debut + n))
+    return segments
+
+
+def evaluer_similarite_source(texte_article: str, texte_source: str) -> dict:
+    """Compare l'article généré au texte source fourni au modèle.
+
+    Retourne les métriques et le verdict : ``bloque`` vrai si un seuil
+    est dépassé (voir constantes ci-dessus), ``controle_limite`` vrai
+    si la source est trop courte pour juger. ``sequences`` liste les
+    suites recopiées les plus longues, pour la relance de réécriture.
+    """
+    article = _tokens_comparaison(_texte_article_comparable(texte_article))
+    source = _tokens_comparaison(texte_source)
+    metriques = {
+        "bloque": False,
+        "controle_limite": len(source) < PLAGIAT_SOURCE_MIN_MOTS,
+        "mots_article": len(article),
+        "mots_source": len(source),
+        "plus_longue_suite": 0,
+        "suites_longues": 0,
+        "part_recopiee": 0.0,
+        "sequences": [],
+    }
+    if metriques["controle_limite"] or not article:
+        return metriques
+
+    metriques["plus_longue_suite"] = _plus_longue_suite_commune(article, source)
+    metriques["suites_longues"] = len(
+        _segments_communs(article, source, PLAGIAT_SUITE_LONGUE_MOTS)
+    )
+    source_ngrammes = _ngrammes(source, PLAGIAT_NGRAM_MOTS)
+    couverts: set[int] = set()
+    for i in range(max(0, len(article) - PLAGIAT_NGRAM_MOTS + 1)):
+        if tuple(article[i : i + PLAGIAT_NGRAM_MOTS]) in source_ngrammes:
+            couverts.update(range(i, i + PLAGIAT_NGRAM_MOTS))
+    metriques["part_recopiee"] = len(couverts) / len(article) if article else 0.0
+    segments = _segments_communs(article, source, PLAGIAT_NGRAM_MOTS)
+    segments.sort(key=lambda s: s[1] - s[0], reverse=True)
+    metriques["sequences"] = [
+        " ".join(article[debut:fin]) for debut, fin in segments[:3]
+    ]
+    # La part recopiée n'est significative que sur un article développé ;
+    # sur un texte court (FAQ seule), seules les suites comptent.
+    part_bloquante = (
+        len(article) >= 100 and metriques["part_recopiee"] > PLAGIAT_PART_MAX
+    )
+    metriques["bloque"] = bool(
+        metriques["plus_longue_suite"] > PLAGIAT_SUITE_MAX_MOTS
+        or metriques["suites_longues"] > PLAGIAT_SUITES_LONGUES_MAX
+        or part_bloquante
+    )
+    return metriques
+
+
+def _resume_similarite(metriques: dict) -> str:
+    if metriques.get("controle_limite"):
+        return (
+            f"source trop courte pour juger ({metriques.get('mots_source', 0)} mots), "
+            "contrôle limité au texte fourni au modèle"
+        )
+    return (
+        f"plus longue suite commune {metriques['plus_longue_suite']} mots "
+        f"(max {PLAGIAT_SUITE_MAX_MOTS}), "
+        f"{metriques['suites_longues']} suite(s) d'au moins "
+        f"{PLAGIAT_SUITE_LONGUE_MOTS} mots (max {PLAGIAT_SUITES_LONGUES_MAX}), "
+        f"part recopiée {metriques['part_recopiee'] * 100:.1f} % "
+        f"(max {PLAGIAT_PART_MAX * 100:.0f} %)"
+    )
+
+
+def _message_rejet_plagiat(metriques: dict) -> str:
+    return (
+        "Article rejeté par le contrôle anti-plagiat (fail-closed, "
+        f"publication bloquée) : {_resume_similarite(metriques)}."
+    )
+
+
+def _consigne_relance_plagiat(metriques: dict) -> str:
+    sequences = "\n".join(
+        f"  - « {sequence} »" for sequence in metriques.get("sequences", [])
+    )
+    return (
+        "\n\nIMPORTANT ANTI-PLAGIAT : ta première version a été rejetée par le "
+        "contrôle automatique de similarité avec la source "
+        f"({_resume_similarite(metriques)}). Suites recopiées détectées :\n"
+        f"{sequences}\n"
+        "Réécris l'article complet à partir des seuls faits, avec une "
+        "structure et un angle différents de la source et des phrases "
+        "entièrement nouvelles : aucune suite de plus de 6 mots consécutifs "
+        "de la source, pas même les passages ci-dessus reformulés de près. "
+        "Seule exception : une citation de 12 mots maximum entre guillemets, "
+        "attribuée nommément à la personne qui l'a prononcée. Garde la "
+        "longueur demandée sans inventer aucun fait."
+    )
+
 
 def dedupe_paragraphs(html_content: str) -> str:
     """Supprime les paragraphes répétés mot pour mot (texte normalisé).
@@ -1830,7 +2037,8 @@ def rewrite_article_seo(
     - TITRE SEO <= 58 CARACTÈRES : "titre_seo" doit faire entre 42 et 58 caractères (espaces compris, strictement sous 60 caractères). Écris un vrai titre de presse lisible et naturel avec un verbe ou une formulation claire, le sujet et le lieu/pays concerné. Le titre doit être une phrase complète et autonome : il ne doit jamais se terminer par un mot de liaison (de, du, des, en, pour, à, le, la, et…) ni donner l'impression d'être coupé. Compte les caractères ; en cas de doute, écris un titre plus court plutôt qu'un titre amputé. INTERDICTION d'accoler des mots-clés bruts type "neige skieurs" ou "manifestation crise logement". Pas de point final, pas de guillemets.
     - SLUG SEO : "slug_url" court (3 à 5 mots séparés par des tirets), clair, en minuscules sans accents, reflétant le titre SEO.
     - MÉTA-DESCRIPTION : "meta_description" entre 135 et 155 caractères, rédigée en une ou deux phrases naturelles qui résument l'enjeu de l'article avec un repère géographique pertinent, sans suite de mots-clés collés.
-    - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent (pas de mention de France 24, Le Monde, La Dépêche, AFP, Reuters, etc.).
+    - INTERDICTION ABSOLUE : Ne cite jamais le nom d'un autre média ou journal concurrent (pas de mention de France 24, Le Monde, La Dépêche, AFP, Reuters, etc.). Une citation autorisée ci-dessous est attribuée à la personne qui parle, jamais au média source.
+    - ORIGINALITÉ STRICTE (ANTI-PLAGIAT) : les éléments d'information ci-dessus sont une matière première factuelle, pas un texte à réécrire phrase par phrase. Procède en deux temps : d'abord extrais les faits (qui, quoi, où, quand, chiffres, suites connues), ensuite rédige un article nouveau, avec ta propre structure et ton propre angle : ordre des informations différent de celui de la source, phrases entièrement nouvelles, vocabulaire et tournures personnels. INTERDICTION de reprendre une suite de plus de 6 mots consécutifs du titre source ou du texte source, même en changeant un ou deux mots, même en inversant deux propositions, même en gardant la phrase et en remplaçant des synonymes. Les noms propres, lieux, dates et chiffres peuvent être repris isolément, jamais dans la phrase qui les entourait dans la source. Ne reprends ni le titre source (ton titre SEO doit être formulé différemment), ni le chapô source, ni l'ordre de ses paragraphes. Seule exception : une citation courte, 12 mots maximum, entre guillemets « », attribuée nommément à la personne qui l'a prononcée (exemple : « ... », a déclaré le maire de Foix) ; si la source ne nomme pas qui parle, aucune citation. Un contrôle automatique compare ton article à la source avant publication : toute suite recopiée trop longue ou part recopiée trop élevée bloque la publication.
     - FIABILITÉ FACTUELLE : Appuie-toi uniquement sur les faits présents dans le contexte fourni. N'invente aucune déclaration, chiffre, bilan, date ou statistique absents du texte source ; si un détail n'est pas précisé, explique le contexte général sans inventer de chiffres.
     - STRUCTURE HTML PROPRE :
       1. Un chapô <p><strong>...</strong></p> intégrant le mot-clé principal dès les premiers mots et répondant clairement aux faits essentiels (Qui, Quoi, Où, Quand, Pourquoi).
@@ -1863,14 +2071,22 @@ def rewrite_article_seo(
     # PR #22, branchée avant la PR #21, avait silencieusement écrasé
     # cette relance et le journal du fournisseur.)
     word_count = 0
-    for longueur_attempt in (1, 2):
-        active_prompt = prompt
-        if longueur_attempt == 2:
+    relance_longueur = False
+    longueur_relancee = False
+    relance_plagiat = False
+    consigne_plagiat = ""
+    similarite = None
+    # Au plus 3 générations : l'initiale, une relance d'expansion si trop
+    # courte, une relance de réécriture si le contrôle anti-plagiat
+    # bloque. Chaque relance est unique ; au-delà, rejet fail-closed.
+    for _tentative in range(3):
+        active_prompt = prompt + consigne_plagiat
+        if relance_longueur:
             print(
                 f"    [Longueur] Article trop court ({word_count} mots < {MIN_ARTICLE_WORDS}) : "
                 "relance d'expansion unique."
             )
-            active_prompt = prompt + (
+            active_prompt += (
                 f"\n\nIMPORTANT LONGUEUR : ta première version faisait {word_count} mots, "
                 f"sous le minimum de {MIN_ARTICLE_WORDS} mots, et a été rejetée. Réécris "
                 "l'article complet en visant 600 à 750 mots : chapô de 50 à 70 mots, "
@@ -1879,6 +2095,7 @@ def rewrite_article_seo(
                 "et les conséquences sans inventer aucun fait absent des informations fournies "
                 "et sans commenter l'absence d'information."
             )
+            relance_longueur = False
         content_str = call_llm_json(active_prompt)
         try:
             article = extract_json_object(content_str)
@@ -1928,13 +2145,32 @@ def rewrite_article_seo(
             recent_posts,
         )
         word_count = count_html_words(body_html)
-        if word_count >= MIN_ARTICLE_WORDS:
+        if word_count < MIN_ARTICLE_WORDS:
+            if longueur_relancee or _tentative == 2:
+                break
+            longueur_relancee = True
+            relance_longueur = True
+            continue
+        # Contrôle anti-plagiat avant image et publication : titre,
+        # méta et corps comparés au texte source fourni au modèle.
+        similarite = evaluer_similarite_source(
+            f"{seo_title}\n{meta_desc}\n{body_html}", f"{title}\n{summary}"
+        )
+        print(f"    [Anti-plagiat] {_resume_similarite(similarite)}.")
+        if not similarite["bloque"]:
             break
+        if relance_plagiat or _tentative == 2:
+            break
+        relance_plagiat = True
+        consigne_plagiat = _consigne_relance_plagiat(similarite)
+        print("    [Anti-plagiat] Relance de réécriture unique.")
     if word_count < MIN_ARTICLE_WORDS:
         raise ValueError(
             f"Article généré trop court ({word_count} mots < {MIN_ARTICLE_WORDS}) "
             "après relance d'expansion."
         )
+    if similarite is not None and similarite["bloque"]:
+        raise ValueError(_message_rejet_plagiat(similarite))
 
     # Garde-fou qualité : un article qui atteint le seuil de mots en
     # commentant l'absence d'information est du remplissage, pas une
