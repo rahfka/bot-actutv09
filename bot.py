@@ -2519,7 +2519,25 @@ def _photo_offtopic(photo: dict, queries: list[str], context: str = "", local: b
         }
         if matched & place_tokens:
             return False
-        return len(matched) < 2
+        if len(matched) >= 2:
+            return False
+        # 1 seul terme mais corroboré alt/description ET tags (ex.
+        # firefighters/firefighter) : sujet confirmé, pas générique.
+        alt_text = normalize_text(
+            f"{photo.get('alt_description') or ''} {photo.get('description') or ''}"
+        )
+        tags_text = normalize_text(
+            " ".join(
+                str(tg.get("title") or "")
+                for tg in (photo.get("tags") or [])
+                if isinstance(tg, dict)
+            )
+        )
+        for tok in matched:
+            stem = tok[:-1] if tok.endswith("s") and len(tok) > 4 else tok
+            if stem in alt_text and stem in tags_text:
+                return False
+        return True
     return all(_score_unsplash_photo(photo, q, context) == 0 for q in queries)
 
 
@@ -3087,9 +3105,11 @@ def upload_unsplash_image(keyword, alt_description: str, is_world: bool = False,
         # des scènes d'Asie du Sud ; la variante « france » d'abord.
         queries = [f"{q} france" if "france" not in q else q for q in queries] + queries
     attempts = [(q, 6, False) for q in queries]
-    # Plus de repli générique (27/12/2026) : un paysage passe-partout
-    # laisse croire qu'il montre le lieu du fait. Sans photo du sujet,
-    # pas d'image plutôt qu'une image trompeuse.
+    # Repli strict (27/12/2026) : même seuil 6 et même filtre hors-sujet
+    # que les requêtes du sujet ; un paysage passe-partout ne passe plus.
+    # Sans photo du sujet, pas d'image plutôt qu'une image trompeuse.
+    if allow_fallback:
+        attempts += [(q, 6, True) for q in fallbacks]
 
     photo = None
     chosen_query = ""
