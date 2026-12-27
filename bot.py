@@ -1660,6 +1660,9 @@ _HORS_ZONE_MARKERS = (
     "orleans", "tours", "angers", "le mans", "brest", "metz", "nancy",
     "rouen", "caen", "limoges", "poitiers", "besancon", "saint etienne",
     "havre", "dunkerque", "arras", "lens", "valenciennes", "compiegne",
+    "haute marne", "colombey", "grand est", "bourgogne", "franche comte",
+    "ile de france", "hauts de france", "auvergne", "rhone alpes",
+    "nouvelle aquitaine", "pays de la loire", "centre val de loire",
 )
 
 
@@ -1691,6 +1694,44 @@ def detect_zone(title: str, summary: str) -> str:
     if zone_titre != "inconnu":
         return zone_titre
     return _zone_sur_texte(f"{title} {summary}")
+
+
+
+_INTERNATIONAL_MARKERS = (
+    "ukraine", "russie", "etats unis", "americain", "chine", "chinois",
+    "israel", "gaza", "palestin", "iran", "irak", "syrie", "liban",
+    "afrique", "asie", "amerique", "europeen", "union europeenne",
+    "otan", "onu", "sommet international", "guerre", "conflit arme",
+    "royaume uni", "allemagne", "espagne", "italie", "belgique",
+    "suisse", "canada", "japon", "inde", "bresil", "mexique",
+    "australie", "turquie", "pologne", "grece", "portugal",
+)
+_NATIONAL_MAJEUR_MARKERS = (
+    "deuil national", "etat d urgence", "attentat en france",
+    "catastrophe nationale", "discours du president de la republique",
+    "dissolution de l assemblee nationale", "referendum national",
+)
+
+
+def monde_acceptable(title: str, summary: str) -> bool:
+    """Monde = international uniquement (27/12/2026, Colombey).
+
+    Un sujet France hors Ariège/Midi-Pyrénées (Haute-Marne...) n'a
+    rien à faire en Monde ni en une. Refusé sauf marqueur
+    international explicite ou événement national majeur cadré.
+    """
+    norm = " " + re.sub(r"[^a-z0-9]+", " ", normalize_text(f"{title} {summary}")) + " "
+    if any(f" {m} " in norm for m in _NATIONAL_MAJEUR_MARKERS):
+        return True
+    if detect_zone(title, summary) == "hors_zone":
+        return any(f" {m} " in norm for m in _INTERNATIONAL_MARKERS)
+    # Sujet sans lieu mais explicitement français et sans angle
+    # international : pas du Monde.
+    if (" france " in norm or " francais " in norm) and not any(
+        f" {m} " in norm for m in _INTERNATIONAL_MARKERS
+    ):
+        return False
+    return True
 
 
 LOCAL_CATEGORIES = ("Ariège", "Midi pyrénées", "Société")
@@ -2273,7 +2314,7 @@ def _pick_unused_photo(
     keyword: str,
     context: str,
     used_ids: set[str],
-    min_score: int = 3,
+    min_score: int = 6,
     local: bool = True,
 ) -> dict | None:
     """Meilleure photo inutilisée atteignant le seuil de pertinence.
@@ -2293,6 +2334,8 @@ def _pick_unused_photo(
         if not wants_portrait and _is_portrait_photo(photo):
             continue
         if _score_unsplash_photo(photo, keyword, context, local=local) < min_score:
+            continue
+        if _photo_offtopic(photo, [keyword], context, local=local):
             continue
         return photo
     return None
@@ -2386,6 +2429,9 @@ def _fetch_unsplash_photo(photo_id: str, unsplash_key: str) -> dict | None:
 _GENERIC_PHOTO_TOKENS = {
     "france", "french", "pyrenees", "landscape", "europe", "village",
     "city", "street", "nature", "outdoor", "travel", "people", "person",
+    "building", "house", "home", "architecture", "sky", "cloud", "tree",
+    "green", "beautiful", "view", "scenic", "background", "wallpaper",
+    "old", "historic", "history", "monument", "castle", "church",
 }
 
 
@@ -2464,7 +2510,16 @@ def _photo_offtopic(photo: dict, queries: list[str], context: str = "", local: b
     }
     if subject_tokens:
         text = _photo_text(photo)
-        return not any(tok in text for tok in subject_tokens)
+        matched = {tok for tok in subject_tokens if tok in text}
+        # Strict (27/12/2026) : au moins 2 termes du sujet, ou 1 terme
+        # de lieu propre (nom propre du titre) dans les métadonnées.
+        place_tokens = {
+            normalize_text(w)
+            for w in re.findall(r"[A-ZÀ-Þ][a-zà-ÿ]{3,}", context or "")
+        }
+        if matched & place_tokens:
+            return False
+        return len(matched) < 2
     return all(_score_unsplash_photo(photo, q, context) == 0 for q in queries)
 
 
@@ -3031,9 +3086,10 @@ def upload_unsplash_image(keyword, alt_description: str, is_world: bool = False,
         # Ancrer géographiquement : « woman farmer field » seul renvoie
         # des scènes d'Asie du Sud ; la variante « france » d'abord.
         queries = [f"{q} france" if "france" not in q else q for q in queries] + queries
-    attempts = [(q, 3, False) for q in queries]
-    if allow_fallback:
-        attempts += [(q, 0, True) for q in fallbacks]
+    attempts = [(q, 6, False) for q in queries]
+    # Plus de repli générique (27/12/2026) : un paysage passe-partout
+    # laisse croire qu'il montre le lieu du fait. Sans photo du sujet,
+    # pas d'image plutôt qu'une image trompeuse.
 
     photo = None
     chosen_query = ""
@@ -3437,6 +3493,10 @@ def collect_ranked_candidates(
 
             if importance_score < 0:
                 print(f"    [Ignoré - sujet faible (score {importance_score})] {clean_title}")
+                continue
+
+            if is_world and not monde_acceptable(clean_title, clean_summary):
+                print(f"    [Ignoré - Monde: sujet France hors zone] {clean_title}")
                 continue
 
             if is_world:
