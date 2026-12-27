@@ -936,6 +936,39 @@ def normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", without_accents).strip()
 
 
+_EN_TITLE_WORDS = {
+    "the", "with", "without", "and", "for", "from", "after", "before",
+    "over", "under", "about", "into", "their", "they", "this", "that",
+    "overwhelms", "unsolicited", "advice", "parents", "social", "media",
+    "says", "said", "new", "first", "more", "than", "will", "has", "have",
+    "are", "was", "were", "been", "being", "against", "between", "through",
+}
+_FR_TITLE_WORDS = {
+    "le", "la", "les", "de", "des", "du", "un", "une", "et", "en", "au",
+    "aux", "pour", "avec", "sans", "sur", "dans", "par", "est", "sont",
+    "apres", "avant", "chez", "entre", "contre", "plus", "moins",
+}
+
+
+def titre_est_anglais(title: str) -> bool:
+    """Fail-closed : True si le titre semble anglais / non francais.
+
+    Incident 27/12/2026 : titre Monde 100 % anglais publie avec chapo
+    francais. On refuse si au moins 2 mots anglais frequents et aucun
+    marqueur francais, ou si les mots anglais dominent largement.
+    Les noms propres seuls (sans marqueur) ne bloquent pas.
+    """
+    words = re.findall(r"[a-z']+", normalize_text(title))
+    if len(words) < 3:
+        return False
+    en = sum(1 for w in words if w in _EN_TITLE_WORDS)
+    fr = sum(1 for w in words if w in _FR_TITLE_WORDS)
+    if en >= 2 and fr == 0:
+        return True
+    return en >= 3 and en > 2 * fr
+
+
+
 def clean_source_title(raw_title: str) -> str:
     """Supprime le nom du média source après le dernier séparateur."""
     title = BeautifulSoup(raw_title or "", "html.parser").get_text().strip()
@@ -3641,6 +3674,9 @@ def publish_candidate(
         # (doublons A9 du 17/12/2026). On s'arrête avant catégories, tags,
         # image et publication.
         final_title = enforce_max_chars(article["titre_seo"], MAX_TITLE_LEN, strip_dangling=True)
+        if titre_est_anglais(final_title):
+            print(f"    [Ignoré - titre anglais/non français] {final_title}")
+            return None, None, False, "titre_anglais"
         if is_already_published(final_title, existing_titles) or article.get("slug_url") in PUBLISHED_SLUGS:
             print(f"    [Ignoré - doublon après réécriture] {final_title}")
             return None, None, False, "doublon"
