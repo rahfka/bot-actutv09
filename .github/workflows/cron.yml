@@ -2,14 +2,27 @@ name: Bot Actu TV 09
 
 on:
   schedule:
-    # Couvre 11h00 et 16h00 en heure de Paris (hiver UTC+1 et été UTC+2)
-    - cron: "0 6,8,10,12,14,16,18,20 * * *"
+    # Secours si le dispatch brainbot est manqué (hub endormi) : créneaux
+    # impairs 7h-21h Paris, décalés à :20 pour laisser le dispatch passer
+    # d'abord et éviter l'heure pile, la plus congestionnée chez GitHub.
+    # Hiver (Paris UTC+1) : 7h20, 9h20, ..., 21h20 Paris = 6h20...20h20 UTC.
+    - cron: "20 6,8,10,12,14,16,18,20 * * *"
+    # Été (Paris UTC+2) : 7h20, 9h20, ..., 21h20 Paris = 5h20...19h20 UTC.
+    - cron: "20 5,7,9,11,13,15,17,19 * * *"
+    # Union hiver+été : hors saison, un run tombe aussi aux heures paires
+    # Paris (et 6h20 en hiver / 22h20 en été, hors fenêtre 7h-22h = no-op
+    # dans bot.py). Le plafond dur 4/jour, l'étalement cumulé et la dédup
+    # des titres empêchent tout doublon si le dispatch a déjà publié.
   workflow_dispatch:
     inputs:
       slot:
         description: "Créneau à forcer (auto, 11h, 16h)"
         required: false
         default: "auto"
+
+concurrency:
+  group: bot-actutv09
+  cancel-in-progress: false
 
 jobs:
   run-bot:
